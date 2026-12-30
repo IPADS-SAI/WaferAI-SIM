@@ -1,0 +1,108 @@
+# Slab City: builds the paper and runs its scripts on Ubuntu or Debian. No Docker.
+#
+#   make deps      install what the paper and scripts need (apt, uses sudo)
+#   make           run the scripts, check the paper's numbers, build the PDF
+#   make help      list every target
+
+PYTHON ?= python3
+SUDO   ?= $(shell [ "$$(id -u)" = 0 ] || echo sudo)
+JOBS   ?= $(shell nproc)
+B      := build
+ROOT   := $(abspath ..)
+
+APT_PAPER := python3 python3-numpy latexmk lmodern texlive-latex-base \
+             texlive-latex-recommended texlive-latex-extra texlive-pictures \
+             texlive-fonts-recommended
+APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
+
+.PHONY: all help deps deps-sim paper run estimates latency check sim sim-test clean
+.DELETE_ON_ERROR:
+
+all: run check paper
+
+help:
+	@echo "make            run the scripts, check the numbers, build the paper"
+	@echo "make deps       install packages for the paper and scripts"
+	@echo "make paper      build $(B)/slab_city.pdf"
+	@echo "make run        run every script (estimates and latency)"
+	@echo "make check      compare the paper's numbers with the model"
+	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
+	@echo "make sim        build the simulator, $(B)/sim/npusim"
+	@echo "make sim-test   run one short simulation (about 90 seconds)"
+	@echo "make clean      delete $(B)/"
+
+deps:
+	$(SUDO) apt-get update
+	$(SUDO) apt-get install -y --no-install-recommends $(APT_PAPER)
+
+deps-sim:
+	$(SUDO) apt-get update
+	$(SUDO) apt-get install -y --no-install-recommends $(APT_SIM)
+
+$(B):
+	mkdir -p $@
+
+# --- paper ----------------------------------------------------------------------
+paper: $(B)/slab_city.pdf
+
+$(B)/slab_city.pdf: slab_city.tex | $(B)
+	latexmk -pdf -no-shell-escape -interaction=nonstopmode -halt-on-error \
+	        -outdir=$(B) slab_city.tex > $(B)/latexmk.out 2>&1 \
+	  || { tail -40 $(B)/latexmk.out; exit 1; }
+	@echo "built $@"
+
+# --- scripts --------------------------------------------------------------------
+run: estimates latency
+
+estimates:
+	$(PYTHON) estimates.py
+
+latency: $(B)/latency.json
+	@cat $(B)/latency.txt
+
+# Takes about half a minute, so it reruns only when its inputs change.
+$(B)/latency.json: latency.py data/cities15000.csv.gz | $(B)
+	$(PYTHON) latency.py $@ > $(B)/latency.txt
+
+check: $(B)/latency.json
+	$(PYTHON) check_paper.py slab_city.tex $(B)/latency.json
+
+# --- simulator, built from Ubuntu or Debian packages ------------------------------
+# The top-level CMakeLists.txt expects SYSTEMC_HOME, and DRAMSys normally downloads
+# SQLite. Both are pointed at the installed packages through links in build/shim.
+SHIM := $(abspath $(B))/shim
+
+$(SHIM)/ready: Makefile | $(B)
+	@[ -e /usr/include/systemc.h ] && [ -e /usr/include/sqlite3.h ] \
+	  || { echo "Simulator packages are missing: run 'make deps-sim'"; exit 1; }
+	rm -rf $(SHIM)
+	mkdir -p $(SHIM)/include $(SHIM)/lib-linux64 $(SHIM)/sqlite3
+	ln -s $(wildcard /usr/include/systemc* /usr/include/sysc /usr/include/tlm*) $(SHIM)/include/
+	ln -s /usr/lib/$$(g++ -print-multiarch)/libsystemc.so $(SHIM)/lib-linux64/
+	ln -s /usr/include/sqlite3.h /usr/include/sqlite3ext.h $(SHIM)/sqlite3/
+	echo 'typedef int uses_system_sqlite3;' > $(SHIM)/sqlite3/sqlite3.c
+	touch $@
+
+sim: $(SHIM)/ready
+	SYSTEMC_HOME=$(SHIM) cmake -S $(ROOT) -B $(B)/sim -DCMAKE_BUILD_TYPE=Release \
+	    -DFETCHCONTENT_SOURCE_DIR_SQLITE3=$(SHIM)/sqlite3 \
+	    -DCMAKE_CXX_STANDARD_LIBRARIES=-lsqlite3
+	cmake --build $(B)/sim --target npusim -- -j$(JOBS)
+
+# The simulator opens ../DRAMSys and ../font, so it runs one level inside build/.
+sim-test: sim
+	mkdir -p $(B)/sim-run
+	ln -sfn $(ROOT)/DRAMSys $(B)/DRAMSys
+	ln -sfn $(ROOT)/font $(B)/font
+	ln -sfn $(ROOT)/llm $(B)/llm
+	cd $(B)/sim-run && ../sim/npusim \
+	    --workload-config ../llm/test/workload_config/paper/fig8/4B.json \
+	    --simulation-config ../llm/test/simulation_config/default_spec.json \
+	    --hardware-config ../llm/test/hardware_config/default/8x8.json \
+	    --mapping-config ../llm/test/mapping_config/default_mapping.spec > run.log 2>&1
+	@grep -a -q "All requests finished" $(B)/sim-run/run.log \
+	  && echo "simulation finished; log in $(B)/sim-run/run.log" \
+	  || { tail -20 $(B)/sim-run/run.log; exit 1; }
+
+clean:
+	rm -rf $(B) __pycache__
