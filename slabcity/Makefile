@@ -10,21 +10,24 @@ JOBS   ?= $(shell nproc)
 B      := build
 ROOT   := $(abspath ..)
 
-APT_PAPER := python3 python3-numpy latexmk lmodern texlive-latex-base \
+APT_PAPER := python3 python3-numpy python3-matplotlib latexmk lmodern texlive-latex-base \
              texlive-latex-recommended texlive-latex-extra texlive-pictures \
              texlive-fonts-recommended
 APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 
-.PHONY: all help deps deps-sim paper run estimates latency check sim sim-test clean
+.PHONY: all help deps deps-sim paper run estimates latency map defects energy \
+        topography check test sim sim-test clean
 .DELETE_ON_ERROR:
 
-all: run check paper
+all: run test check paper
 
 help:
-	@echo "make            run the scripts, check the numbers, build the paper"
+	@echo "make            run everything below except the simulator"
 	@echo "make deps       install packages for the paper and scripts"
 	@echo "make paper      build $(B)/slab_city.pdf"
-	@echo "make run        run every script (estimates and latency)"
+	@echo "make run        run every script: estimates, latency, map, defects,"
+	@echo "                energy, topography (each is also a target)"
+	@echo "make test       run the tests"
 	@echo "make check      compare the paper's numbers with the model"
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
 	@echo "make sim        build the simulator, $(B)/sim/npusim"
@@ -52,7 +55,7 @@ $(B)/slab_city.pdf: slab_city.tex | $(B)
 	@echo "built $@"
 
 # --- scripts --------------------------------------------------------------------
-run: estimates latency
+run: estimates latency map defects energy topography
 
 estimates:
 	$(PYTHON) estimates.py
@@ -63,6 +66,23 @@ latency: $(B)/latency.json
 # Takes about half a minute, so it reruns only when its inputs change.
 $(B)/latency.json: latency.py data/cities15000.csv.gz | $(B)
 	$(PYTHON) latency.py $@ > $(B)/latency.txt
+
+# Slab maps and print histories: build/slab_*.png, build/history_*.csv
+map: | $(B)
+	$(PYTHON) slab_map.py
+
+defects:
+	$(PYTHON) defect_harvest.py
+
+# Full sweep: build/energy_sweep.csv
+energy: | $(B)
+	$(PYTHON) energy_model.py
+
+topography:
+	$(PYTHON) topography.py
+
+test:
+	$(PYTHON) -m unittest
 
 check: $(B)/latency.json
 	$(PYTHON) check_paper.py slab_city.tex $(B)/latency.json
