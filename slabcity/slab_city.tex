@@ -1,0 +1,950 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, patterns, calc, fit}
+\usepackage{pgfplots}
+\usepgfplotslibrary{fillbetween}
+\pgfplotsset{compat=1.17}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\usepackage{placeins}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+% ---- colours shared by every figure (colour-blind safe) ----
+\definecolor{scROM}{RGB}{0,114,178}
+\definecolor{scMem}{RGB}{0,158,115}
+\definecolor{scEnt}{RGB}{204,121,167}
+\definecolor{scPow}{RGB}{213,94,0}
+\definecolor{scNew}{RGB}{230,159,0}
+\definecolor{scGrey}{RGB}{110,110,110}
+
+\newcommand{\Eone}{E_{1}}
+\newcommand{\Esat}{E_{\infty}}
+
+\title{Slab City: A Topography-Aware, Monolithic Substrate for Weight-Stationary AI and Immutable Data}
+\author{Brent Hartshorn}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+AI hardware is usually designed once, sold, and shipped to many sites, where it can no longer change and is hard to oversee. \textit{Slab City} is a proposed alternative: a stationary silicon surface that grows in place. A mobile, maskless writer adds districts of compute as demand changes, with frozen model weights and immutable data stored as ROM beside the arithmetic units. Services and their data share one campus, and every district can be powered down separately. We examine the consequences for energy, speed, security, and control. For a 70-billion-parameter model, a 28~nm-class slab needs an estimated 0.21--0.30~J per token, against 33~J measured on GPUs serving one request at a time and about 0.32~J on GPUs at full batch. The gain is thus about a factor of 100 for low-latency serving, but only 6--35\% at full batch. One hub raises the mean user round trip from about 30 to 128~ms compared with eight sites, yet responds sooner once a request needs more than about one serial exchange between sites. Programs mapped directly from ROM cannot be altered by the page-cache flaws found in Linux in 2022 and 2026. Fixed weights, a single monitored gateway, and physical power switches also make AI easier to contain, provided that people, and not the AI, control what is written. Containment does not make a model's answers safe, and concentration creates risks of its own. We propose a small number of publicly accountable hubs and a staged path to test the design.
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+Global data center electricity use grew by 17\% in 2025 to about 485~TWh, and the International Energy Agency (IEA) projects about 950~TWh in 2030, with AI-focused facilities tripling over the same period~\cite{iea2026}. In the United States, data centers used 176~TWh in 2023, and projections for 2028 range from 325 to 580~TWh~\cite{shehabi2024}. Averaged over a year, 485~TWh is a continuous load of 55~GW, and 950~TWh is 108~GW. Efficiency gains have offset growth before: from 2010 to 2018, global data center computing rose about sixfold while energy use rose only about 6\%~\cite{masanet2020}. The question is whether a new architecture can do the same for AI.
+
+The arithmetic itself is a small part of that load. At a 45~nm node, an 8-bit multiplication costs about 0.2~pJ, while reading 32 bits from off-chip DRAM costs about 640~pJ~\cite{horowitz2014}. Stacked memory narrows the gap but does not close it: reading HBM2 costs about 4~pJ per bit~\cite{oconnor2017}. A language model that keeps its weights in external memory must read them again on every forward pass, and memory bandwidth, rather than arithmetic throughput, has become the usual limit on inference~\cite{gholami2024}.
+
+\textit{Slab City} takes the opposite approach. It places compute, immutable data, and frozen weights on a single, unmovable, expansive silicon surface. Upgrading to a new model or archiving a dataset does not require destructive resurfacing, such as polishing away multi-layer metal interconnect. New districts are written onto unused regions of the slab instead.
+
+The slab also changes how hardware develops. A conventional chip is fixed when it is designed, then sold and shipped, and its circuits do not respond to what its users turn out to need. A slab stays with its operators and its data. It can add capacity where demand appears, leave out defective areas, and switch off any part that misbehaves.
+
+The same principle applies one level up. Services that depend on each other are often hosted in different data centers, and each exchange between them crosses a wide-area network. Moving most compute and user data to one campus turns those exchanges into local ones. Keeping the hardware in one known place also makes it easier to inspect and contain. This paper asks what these ideas would achieve, and under what conditions. It contributes:
+\begin{itemize}
+    \item an architecture in which weights are written in place on a prefabricated compute fabric (Section~\ref{sec:arch});
+    \item a per-token energy model that accounts for batching, checked against published measurements (Section~\ref{sec:power});
+    \item an analysis of when a single-campus Internet is faster, and what power and cooling it would need (Section~\ref{sec:campus});
+    \item an account of which attacks are stopped by keeping data and operating-system code in ROM, and which are not (Section~\ref{sec:security});
+    \item an assessment of how far a fixed, divisible, and inspectable machine can help contain AI (Section~\ref{sec:contain}).
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Hardwired inference.} Keeping weights in place while activations move is an established idea; Google's first Tensor Processing Unit used a weight-stationary array~\cite{jouppi2017}. Fixing weights in silicon has moved from concept to product. The Taalas HC1 stores Llama~3.1~8B in mask ROM on an 815~mm$^2$ die in a 6~nm process; the company reports about 17{,}000 tokens per second per user at roughly 200~W per card~\cite{heise2026, nyu2026}. Changing the model alters only two metal layers~\cite{ankhdjet2026}. In academic work, the Hardwired-Neuron LPU encodes weights in upper metal wiring and projects 36 tokens per joule for a 120-billion-parameter model at 5~nm~\cite{hnlpu2025}, and BitROM reports 20.8~TOPS/W for ternary weights in a 65~nm post-layout simulation~\cite{bitrom2025}. These designs use diced chips made with masks. Slab City differs in writing the weights without masks, in place, on a surface that is never diced.
+
+\paragraph{Wafer-scale integration.} Cerebras has shown that a full 300~mm wafer can operate as one processor when redundant cores and links route around defects~\cite{lie2023}. This is the closest existing evidence for a large monolithic compute surface.
+
+\paragraph{Maskless lithography.} The Mapper FLX-1200 patterned 300~mm wafers with 65{,}000 parallel electron beams, at a stated throughput of about one wafer per hour and for features down to the 28~nm node~\cite{mapper2019}. We use that rate as a reference point for writing time. At a smaller scale, working transistors have been made with maskless lithography in the sealed, locally clean environment of a ``minimal fab''~\cite{khumpuang2015}.
+
+\paragraph{Orbital data centers.} Google's Project Suncatcher studies solar-powered satellites carrying AI accelerators~\cite{suncatcher2025}. Section~\ref{sec:space} compares that route with ours.
+
+\section{Architecture}
+\label{sec:arch}
+
+\subsection{The Slab as a Tiled Fabric}
+
+Silicon crystals for volume manufacturing are 300~mm in diameter, so a slab larger than one wafer must be a mosaic of tiles joined by dense local links. One square meter corresponds to the area of about 14 wafers. Figure~\ref{fig:plan} shows the proposed layout. Districts are assigned by how long their contents last, power enters through islands, and unwritten tiles are held in reserve for future models.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth]
+  % substrate and mosaic
+  \fill[gray!10] (0,0) rectangle (11,6);
+  % ROM districts
+  \fill[scROM!35] (0,3) rectangle (4,6);
+  \fill[scROM!20] (0,0) rectangle (3,2);
+  % scratchpad
+  \fill[scMem!35] (4,3) rectangle (5,6);
+  \fill[scMem!35] (0,2) rectangle (5,3);
+  \fill[scMem!35] (3,0) rectangle (5,2);
+  % region being written
+  \fill[scNew!40] (5,3) rectangle (7,6);
+  % entropy strip
+  \fill[scEnt!45] (5,0) rectangle (5.45,3);
+  % reserve
+  \fill[pattern=north east lines, pattern color=gray!55] (7,0) rectangle (11,6);
+  \fill[pattern=north east lines, pattern color=gray!55] (5.45,0) rectangle (7,3);
+  % mosaic lines
+  \draw[white, line width=0.9pt] (0,0) grid[step=1] (11,6);
+  \draw[thick] (0,0) rectangle (11,6);
+  % power islands
+  \foreach \x/\y in {1/1,3/1,1/3,3/3,1/5,3/5,5/2,5/5,7/1,7/4,9/2,9/5}
+     \fill[scPow] (\x-0.1,\y-0.1) rectangle (\x+0.1,\y+0.1);
+  % writer gantry
+  \draw[line width=2.2pt, black!75] (6.1,-0.35) -- (6.1,6.35);
+  \draw[fill=black!75] (5.8,4.2) rectangle (6.4,4.8);
+  \draw[->, thick] (6.55,4.5) -- (7.5,4.5);
+  % labels
+  \node[fill=white, inner sep=2pt] at (2,4.45) {Model A weights};
+  \node[fill=white, inner sep=2pt] at (1.5,0.5) {Database};
+  \node[fill=white, inner sep=2pt] at (2.5,2.5) {Scratchpad and routing};
+  \node[fill=white, inner sep=2pt] at (9,3.5) {Reserve tiles};
+  \node[anchor=south] at (6.1,6.35) {Mobile writer};
+  % scale
+  \draw[|-|] (0,-0.35) -- node[below] {one tile} (1,-0.35);
+  % legend
+  \begin{scope}[shift={(11.4,5.5)}]
+    \foreach \c/\t [count=\i from 0] in {scROM!35/{Tier 1: ROM},scMem!35/{Tier 2: memory},scEnt!45/{Tier 3: entropy},scNew!40/{Being written},scPow/{Power island}} {
+      \fill[\c] (0,-0.75*\i) rectangle (0.35,-0.75*\i+0.35);
+      \node[anchor=west] at (0.45,-0.75*\i+0.17) {\t};
+    }
+  \end{scope}
+\end{tikzpicture}
+\caption{Plan view of a slab (schematic, not to scale). Tier~1 districts hold frozen weights and immutable data beside their compute units. Tier~2 holds activations, KV caches, and adapters. A gantry carries the writer over reserve tiles, so finished districts are never resurfaced.}
+\label{fig:plan}
+\end{figure}
+
+\subsection{Writing Only the Metal in Place}
+\label{sec:metal}
+
+Building complete transistors on a populated slab would be difficult. Dopant activation needs temperatures near 1000~$^\circ$C, while finished copper interconnect is normally kept below about 400~$^\circ$C, so a new district could damage its neighbors. We therefore separate the process into two stages (Figure~\ref{fig:section}).
+
+\begin{enumerate}
+    \item \textbf{Factory stage.} Tiles arrive with a uniform, defect-tested fabric of transistors, MAC units, and lower wiring. Every tile is identical.
+    \item \textbf{In-place stage.} The mobile writer patterns only the top metal and via layers, whose connections encode the weights. These steps run at temperatures that finished districts can tolerate.
+\end{enumerate}
+
+Existing hardwired designs already confine model-specific content to a few metal layers~\cite{ankhdjet2026, hnlpu2025}. In-place writing extends the same idea and removes the masks. Deposition, etching, and planarization would still have to run inside a sealed local enclosure that travels with the head, and that enclosure is the least proven part of the proposal.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth]
+  % layers
+  \fill[scPow!20] (0,0) rectangle (10,0.8);
+  \fill[gray!25] (0,0.8) rectangle (10,1.7);
+  \fill[scMem!25] (0,1.7) rectangle (10,2.4);
+  \fill[scROM!12] (0,2.4) rectangle (10,3.2);
+  \fill[scROM!35] (0,3.2) rectangle (5.2,4.0);
+  \fill[scNew!40] (5.2,3.2) rectangle (6.6,4.0);
+  \foreach \y in {0.8,1.7,2.4,3.2} \draw[gray!70] (0,\y) -- (10,\y);
+  \draw[thick] (0,0) rectangle (10,3.2);
+  \draw[thick] (0,3.2) -- (0,4) -- (6.6,4) -- (6.6,3.2);
+  % vertical power vias
+  \foreach \x in {1,3,5,7,9} \draw[scPow, line width=2.4pt, ->] (\x,0.45) -- (\x,2.0);
+  % enclosure and head
+  \draw[thick, dashed] (5.0,4.1) rectangle (7.6,5.7);
+  \fill[black!75] (5.6,4.9) rectangle (6.9,5.4);
+  \foreach \x in {5.8,6.1,6.4,6.7} \draw[scNew!80!black, ->] (\x,4.9) -- (\x,4.08);
+  \draw[->, thick] (7.75,5.15) -- (8.7,5.15);
+  % right labels
+  \node[anchor=west] at (10.15,0.4) {Coolant and power feed};
+  \node[anchor=west] at (10.15,1.25) {Silicon tile};
+  \node[anchor=west] at (10.15,2.05) {Transistors, MACs};
+  \node[anchor=west] at (10.15,2.8) {Lower metal};
+  \node[fill=white, inner sep=2pt] at (2.6,3.6) {Weights in top metal};
+  \node[anchor=south] at (6.3,5.7) {Writer in sealed enclosure};
+  \node[anchor=west] at (6.8,3.6) {Unwritten fabric};
+  % stage braces
+  \draw[thick] (-0.15,0.8) -- (-0.3,0.8) -- (-0.3,3.15) -- (-0.15,3.15);
+  \node[anchor=east, align=right] at (-0.4,2.0) {Factory\\stage};
+  \draw[thick] (-0.15,3.25) -- (-0.3,3.25) -- (-0.3,4.0) -- (-0.15,4.0);
+  \node[anchor=east, align=right] at (-0.4,3.65) {In-place\\stage};
+\end{tikzpicture}
+\caption{Cross-section of a slab during writing (schematic). Transistors and lower wiring are made in a factory. Only the top metal, which encodes the weights, is written in place. Orange arrows show power entering vertically from below.}
+\label{fig:section}
+\end{figure}
+
+\subsection{Adaptive, Topography-Aware Direct Writing}
+
+Before patterning a region, an optical or electrical scanner maps the local surface and records physical imperfections. The layout software then adapts the pattern to minor non-flatness and routes around unusable coordinates (Figure~\ref{fig:loop}). Because no mask is involved, every tile can have its own layout at no additional mask cost.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth, node distance=0.75cm,
+  st/.style={draw, rounded corners=2pt, minimum height=1.05cm, text width=2.05cm, align=center, fill=scROM!10}]
+  \node[st] (scan) {Scan surface};
+  \node[st, right=of scan] (map) {Map defects and height};
+  \node[st, right=of map] (route) {Route and place weights};
+  \node[st, right=of route] (write) {Write metal layer};
+  \node[st, right=of write] (test) {Test tile};
+  \draw[->, thick] (scan) -- (map);
+  \draw[->, thick] (map) -- (route);
+  \draw[->, thick] (route) -- (write);
+  \draw[->, thick] (write) -- (test);
+  \draw[->, thick] (test.south) -- ++(0,-0.65) -| node[pos=0.25, below] {next layer, or remap a failed block} (scan.south);
+  \node[st, fill=scEnt!25, above=0.65cm of map] (ent) {Entropy strips};
+  \node[st, fill=scMem!25, above=0.65cm of test] (live) {District goes live};
+  \draw[->, thick] (map) -- (ent);
+  \draw[->, thick] (test) -- (live);
+\end{tikzpicture}
+\caption{The write loop. Each layer is scanned, routed, written, and tested before the next. Mild defects can be diverted to entropy strips.}
+\label{fig:loop}
+\end{figure}
+
+\subsection{Defects: Exclusion and Entropy Harvesting}
+
+Large monolithic surfaces will contain imperfections. At an illustrative density of 0.1 defects per cm$^2$, one square meter holds about 1000 defects, and under a Poisson model the chance that even 100~cm$^2$ is perfect is about $5\times10^{-5}$. If the fabric is divided into independent 1~mm$^2$ blocks, however, only about 0.1\% of blocks are lost. Repair by redundancy is standard practice~\cite{koren1998}, and wafer-scale processors rely on it~\cite{lie2023}. Slab City sorts defects into two categories:
+\begin{itemize}
+    \item \textbf{Excluded faults:} hard shorts or open circuits, mapped during the scan and bypassed by the adaptive router.
+    \item \textbf{Harvested entropy:} minor leakage paths, oxide traps, and localized variations, isolated behind current limiters and wired into dedicated Physical Unclonable Function (PUF)~\cite{herder2014} and random number generator (RNG) banks.
+\end{itemize}
+Defect-derived noise can drift with temperature and age. It should seed a cryptographic generator only after conditioning and continuous health tests of the kind specified in NIST SP~800-90B~\cite{nist80090b}.
+
+\subsection{Weights-as-ROM and Tiered Districts}
+
+Frozen weights are encoded as ROM rows immediately beside their MAC units, with rows linked in sequence so that no weight is fetched from elsewhere. Read-heavy databases use the same mechanism for datasets that never change. The slab is organized by data permanence:
+\begin{itemize}
+    \item \textbf{Tier 1 (ROM districts):} multi-year foundation models and immutable cold database shards, printed beside stationary MAC arrays.
+    \item \textbf{Tier 2 (programmable memory):} DRAM, SRAM, or non-volatile tiles for activations, KV caches, fine-tuning adapters, and routing between districts.
+    \item \textbf{Tier 3 (entropy strips):} current-limited, isolated defect regions dedicated to read-only telemetry and RNG seeding.
+\end{itemize}
+
+\subsection{A Chip That Grows}
+\label{sec:grow}
+
+Together, these elements form a continuing cycle rather than a finished product (Figure~\ref{fig:grow}). Because the slab hosts both the models and the data they use, its operators can see which models are busy, which datasets are read together, and where links are congested. They can then place the next district accordingly, for example by printing a second copy of a popular model or a dataset beside the model that reads it most.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  st/.style={draw, rounded corners=2pt, minimum height=1.05cm, text width=2.45cm, align=center, fill=scROM!10},
+  arr/.style={->, thick}]
+  \node[st] (o) at (0,2.2) {Observe demand and faults};
+  \node[st] (p) at (3.9,2.2) {Propose a district};
+  \node[st, fill=scNew!35] (h) at (7.8,2.2) {People approve and sign};
+  \node[st] (w) at (11.7,2.2) {Write and verify};
+  \node[st, fill=scMem!25] (u) at (11.7,0) {District in service};
+  \node[st, fill=scPow!25] (x) at (5.85,0) {Isolate or retire};
+  \draw[arr] (o)--(p); \draw[arr] (p)--(h); \draw[arr] (h)--(w); \draw[arr] (w)--(u);
+  \draw[arr] (u)--(x);
+  \draw[arr] (x.west) -| (o.south);
+\end{tikzpicture}
+\caption{The slab's growth cycle. Software may propose changes, but nothing is written without human approval (Section~\ref{sec:contain}).}
+\label{fig:grow}
+\end{figure}
+
+This adaptation has a pace and a limit. The ROM in a finished district cannot be rewritten, so the slab changes by adding and retiring districts, while short-term changes are handled in Tier~2 memory. One square meter holds about 35 districts of the 28~nm size estimated in Section~\ref{sec:power}. A slab therefore needs reserve area, and eventually new tiles, in order to keep growing.
+
+\section{Power Estimates}
+\label{sec:power}
+
+\subsection{Reference Workload and Baseline}
+
+The reference workload is a dense 70-billion-parameter model of the Llama~70B type (80 layers, eight KV heads of dimension 128). For the GPU baseline we use published measurements where they exist.
+
+\begin{itemize}
+    \item \textbf{One request at a time.} A 70B model in 16-bit precision on eight H100 GPUs used about 33~J per generated token, counting GPU boards only~\cite{yang2026}.
+    \item \textbf{Full batch.} A 32B-class model (32.8 billion parameters) on one B200 GPU used 0.151~J per token at a batch of 512 and 0.209~J at a batch of 128~\cite{chung2026}. Scaling linearly with parameter count gives 0.32 and 0.45~J for a 70B model. This scaling is our assumption, not a measurement.
+\end{itemize}
+
+Batching matters because one read of the weights serves every request in the batch. With batch size $B$, we approximate the GPU energy per token as
+\begin{equation}
+E_{\text{GPU}}(B) = \Esat + \frac{\Eone - \Esat}{B}, \qquad \Eone = 33~\text{J},\quad \Esat = 0.32~\text{J}.
+\label{eq:gpu}
+\end{equation}
+
+\subsection{Slab Energy per Token}
+
+We estimate the slab in three ways, because no slab exists to measure. Appendix~\ref{sec:inputs} lists the inputs.
+
+\paragraph{Ideal.} BitROM's 20.8~TOPS/W at 65~nm and 0.6~V~\cite{bitrom2025}, scaled by operand width to 4-bit weights and 8-bit activations and to 1.0~V, gives 0.71~pJ per weight. Other nodes follow from $e \propto L V^2$, with feature size $L$ and supply voltage $V$. Real nodes depart from this simple rule~\cite{stillmaker2017}, so we use it only for rough comparison. To this we add the energy of reading a 1024-token KV cache from HBM-class memory.
+
+\paragraph{With system overhead.} Real systems consume far more than the sum of their parts. For the GPU at batch one, reading the weights from HBM accounts for 4.4~J of the 33~J measured, a ratio of $\kappa = 7.4$. Applying the same factor to the slab,
+\begin{equation}
+E_{\text{slab}} = \kappa \left( N_w\, e_w(L) + E_{\text{KV}} \right),
+\label{eq:slab}
+\end{equation}
+where $N_w$ is the number of weights and $e_w$ the energy per weight.
+
+\paragraph{Scaled from silicon.} The figures reported for the HC1 (200~W, 17{,}000 tokens per second, 8 billion weights)~\cite{heise2026, nyu2026} correspond to 1.5~pJ per weight at 6~nm. We scale this by contacted gate pitch and $V^2$. Its weights are more aggressively quantized than ours, so this estimate is not strictly conservative.
+
+\begin{table}[!htbp]
+\centering
+\caption{Estimated energy and silicon area for a 70B model at 4 bits per weight. The GPU baseline is 33~J per token at a batch of one and 0.32~J at full batch. The last column is the GPU batch size above which the GPU uses less energy than the slab, across the two realistic estimates.}
+\label{tab:energy}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{Energy per token (J)}} & \textbf{ROM area} & \textbf{Break-even} \\
+\cmidrule(lr){2-4}
+\textbf{Node} & Ideal & With overhead & From silicon & (cm$^2$) & \textbf{GPU batch} \\
+\midrule
+130 nm & 0.15 & 1.14 & 1.47 & 2255 & 28--40 \\
+65 nm  & 0.06 & 0.45 & 0.71 & 564  & 85--258 \\
+28 nm  & 0.03 & 0.21 & 0.30 & 142  & none \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.80\textwidth, height=7.6cm,
+  xmode=log, ymode=log, log basis x=2,
+  xmin=1, xmax=512, ymin=0.05, ymax=60,
+  xtick={1,2,4,8,16,32,64,128,256,512},
+  xticklabels={1,2,4,8,16,32,64,128,256,512},
+  ytick={0.1,1,10}, yticklabels={0.1,1,10},
+  xlabel={GPU batch size (requests served together)},
+  ylabel={Energy per token (J)},
+  axis lines=left, tick align=outside,
+  ymajorgrids, grid style={gray!20},
+  every axis label/.append style={font=\small}, tick label style={font=\small},
+  clip=false]
+  \addplot[draw=none, name path=a1, domain=1:512, samples=2] {1.145};
+  \addplot[draw=none, name path=a2, domain=1:512, samples=2] {1.475};
+  \addplot[scPow!45] fill between[of=a1 and a2];
+  \addplot[draw=none, name path=b1, domain=1:512, samples=2] {0.208};
+  \addplot[draw=none, name path=b2, domain=1:512, samples=2] {0.304};
+  \addplot[scROM!45] fill between[of=b1 and b2];
+  \addplot[scGrey, dashed, thick, domain=1:512, samples=2] {0.103};
+  \addplot[black, very thick, domain=1:512, samples=120] {0.322+(33-0.322)/x};
+  \addplot[only marks, mark=*, mark size=2.4pt, black] coordinates {(1,33)};
+  \addplot[only marks, mark=o, mark size=2.4pt, thick, black] coordinates {(128,0.446) (512,0.322)};
+  \node[anchor=west, font=\small] at (axis cs:3.2,14.5) {GPU, Eq.~(\ref{eq:gpu})};
+  \node[anchor=west, font=\small] at (axis cs:1.15,1.95) {Slab, 130 nm};
+  \node[anchor=west, font=\small] at (axis cs:1.15,0.40) {Slab, 28 nm};
+  \node[anchor=west, font=\small] at (axis cs:1.15,0.068) {HC1 at 6 nm, scaled to 70B};
+\end{axis}
+\end{tikzpicture}
+\caption{Energy per token for a 70B model. The filled circle is measured~\cite{yang2026}; open circles are measurements of a 32B model scaled by parameter count~\cite{chung2026}. Bands span the two realistic slab estimates in Table~\ref{tab:energy}. The dashed line scales the HC1 vendor figures linearly by parameter count.}
+\label{fig:batch}
+\end{figure}
+
+\subsection{What the Estimates Show}
+
+\paragraph{The advantage depends on batch size.} Against single-request serving, a 28~nm slab uses roughly 110 to 160 times less energy (Figure~\ref{fig:batch}). Against a fully batched GPU, the saving is 6--35\%. The case is therefore strongest where a GPU cannot batch deeply, such as voice, robotics, and agents that chain many short calls.
+
+\paragraph{Coarse nodes do not save energy at scale.} At 130~nm the slab loses to a GPU once the batch exceeds about 28 to 40 requests. A simple, coarse writer remains useful, but only for the weight-programming layers of a finer fabric.
+
+\paragraph{Part of the gain is quantization.} The single-request GPU figure is for 16-bit weights, whereas the slab uses 4 bits. A GPU running 4-bit weights would close some of the gap.
+
+\paragraph{KV-cache traffic remains.} The KV cache belongs to each request and cannot be frozen. In 16-bit precision it adds 2.6~Mbit per token of context. Reading an 8192-token context takes at least 85~mJ per generated token at HBM energies, and a 32{,}768-token context takes 341~mJ, comparable to everything else combined. KV memory management is already central to GPU serving~\cite{kwon2023}, and context compression is thus as important to a slab as it is to a GPU.
+
+\paragraph{Distance on the slab is affordable.} A full-swing wire at 1.2~V costs about 0.07~pJ per bit per millimeter. Moving one 8192-element activation vector one meter costs about 5~$\mu$J, which is negligible beside the energy of a token. Fragmented allocation mainly costs latency and wiring area.
+
+\subsection{Energy to Print and Time to Repay}
+
+Printing is worthwhile when its energy, spread over the tokens served during the model's lifetime, is recovered. Including the effect of batching,
+\begin{equation}
+\frac{E_{\text{scan+print}}}{N_{\text{tokens}}} + E_{\text{slab}} \;<\; \Esat + \frac{\Eone-\Esat}{B}.
+\label{eq:breakeven}
+\end{equation}
+
+As a stand-in for $E_{\text{scan+print}}$ we use conventional fab electricity, about 7.0~GJ per wafer at 130~nm and 12.1~GJ at 32~nm~\cite{bol2011}, and we double the ROM area to allow for memory and periphery. A 28~nm district then takes 285~cm$^2$ and 1.4~MWh, and a 130~nm district takes 4510~cm$^2$ and 12.5~MWh. At a cooling limit of 10~W/cm$^2$, the 28~nm district draws 2.8~kW and serves 9{,}000 to 14{,}000 tokens per second.
+
+\begin{table}[!htbp]
+\centering
+\caption{Tokens and continuous full-load time needed to repay the printing energy of one 28~nm district. The final row assumes that in-place printing is ten times less efficient than a conventional fab.}
+\label{tab:payback}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Compared with} & \textbf{Tokens} & \textbf{Time} \\
+\midrule
+GPU, one request at a time & $1.5\times10^{8}$ & 3 hours \\
+GPU at full batch (0.21~J slab) & $4.3\times10^{10}$ & 36 days \\
+GPU at full batch (0.30~J slab) & $2.7\times10^{11}$ & 11 months \\
+GPU at full batch (0.21~J slab), tenfold print energy & $4.3\times10^{11}$ & 12 months \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:payback} shows that repayment is quick for low-latency serving, but can take a year against a fully batched GPU. The baseline is also moving: the IEA reports that the energy needed per AI task has recently fallen by at least a factor of ten per year~\cite{iea2026}. A district should therefore hold only models expected to stay in service well past their repayment time.
+
+Writing time is less of a constraint. At one wafer per hour per layer~\cite{mapper2019}, a 28~nm district needs about 0.4 hours of exposure per layer, or under an hour for two programming layers. Forty full layers would take about 16 hours, excluding all other process steps.
+
+\subsection{Effect on Global Demand}
+
+Table~\ref{tab:fleet} scales these savings to the 950~TWh projected for 2030. The share of demand that is inference on frozen weights is uncertain, so we treat it as a free parameter. All rows compare against fully batched GPUs, the least favorable case.
+
+\begin{table}[!htbp]
+\centering
+\caption{Electricity saved in 2030 (TWh per year), out of 950~TWh, by share of data center demand moved to slabs.}
+\label{tab:fleet}
+\begin{tabular}{@{}lc*{3}{>{\centering\arraybackslash}p{1.5cm}}@{}}
+\toprule
+& & \multicolumn{3}{c}{\textbf{Share moved to slabs}} \\
+\cmidrule(l){3-5}
+\textbf{Slab performance} & \textbf{Saving} & 20\% & 40\% & 60\% \\
+\midrule
+28 nm, scaled from silicon (0.30 J) & 6\%  & 11  & 21  & 32 \\
+28 nm, with overhead (0.21 J)       & 35\% & 67  & 135 & 202 \\
+6 nm, HC1-class (0.10 J)            & 68\% & 129 & 259 & 388 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A 28~nm slab would slow the growth of demand but not stop it. Reaching the bottom row, which offsets most of the projected growth from 485 to 950~TWh, requires both an advanced fabric and wide adoption.
+
+\section{One Campus Instead of Many}
+\label{sec:campus}
+
+\subsection{Traffic That Would Become Local}
+
+Cisco's last Global Cloud Index forecast that, in 2021, 71.5\% of data center traffic would stay inside a facility, 13.6\% would travel between facilities, and 14.9\% would go to users~\cite{ciscoblog2018}. A single campus makes the 13.6\% local. The traffic to users remains, and video was forecast to be 85\% of it~\cite{cisco2018}. That video is best served from caches near viewers, as it is today. The proposal is therefore a hub with edge caches, not the removal of all other sites (Figure~\ref{fig:hub}).
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  dc/.style={draw, thick, fill=scROM!20, minimum width=1.35cm, minimum height=0.75cm},
+  ed/.style={draw, fill=scMem!30, minimum width=1.0cm, minimum height=0.55cm},
+  us/.style={draw, circle, fill=gray!15, inner sep=0pt, minimum size=0.62cm}]
+  % left: today
+  \node[font=\small\bfseries] at (3,4.6) {Many sites};
+  \node[dc] (a) at (0.9,2.7) {Ads};
+  \node[dc] (b) at (3.0,3.7) {Search};
+  \node[dc] (c) at (5.1,2.7) {AI};
+  \node[dc] (d) at (3.0,1.9) {Data};
+  \draw[<->, very thick, scPow] (a) -- (b);
+  \draw[<->, very thick, scPow] (b) -- (c);
+  \draw[<->, very thick, scPow] (a) -- (d);
+  \draw[<->, very thick, scPow] (c) -- (d);
+  \draw[<->, very thick, scPow] (b) -- (d);
+  \node[us] (u1) at (0.9,0.2) {U};
+  \node[us] (u2) at (3.0,0.2) {U};
+  \node[us] (u3) at (5.1,0.2) {U};
+  \draw[<->] (u1) -- (a);
+  \draw[<->] (u2) -- (d);
+  \draw[<->] (u3) -- (c);
+  % divider
+  \draw[gray!50] (6.65,-0.2) -- (6.65,4.6);
+  % right: hub
+  \node[font=\small\bfseries] at (10.4,4.6) {One campus with edge caches};
+  \draw[thick, fill=scROM!8] (8.0,2.3) rectangle (12.8,4.2);
+  \node[dc, minimum width=0.85cm] (h1) at (8.62,3.25) {Ads};
+  \node[dc, minimum width=0.85cm] (h2) at (9.8,3.25) {Search};
+  \node[dc, minimum width=0.85cm] (h3) at (11.0,3.25) {AI};
+  \node[dc, minimum width=0.85cm] (h4) at (12.18,3.25) {Data};
+  \draw[very thick, scMem] (8.62,2.6) -- (12.18,2.6);
+  \foreach \n in {h1,h2,h3,h4} \draw[very thick, scMem] (\n.south) -- (\n.south |- 0,2.6);
+  \foreach \x/\i in {8.3/1,10.4/2,12.5/3} {
+    \node[ed] (e\i) at (\x,1.2) {Cache};
+    \node[us] (v\i) at (\x,0.2) {U};
+    \draw[<->] (v\i) -- (e\i);
+  }
+  \draw[<->, very thick, scPow] (e1.north) -- (9.2,2.3);
+  \draw[<->, very thick, scPow] (e2.north) -- (10.4,2.3);
+  \draw[<->, very thick, scPow] (e3.north) -- (11.6,2.3);
+  % legend
+  \draw[very thick, scPow] (1.2,-0.75) -- (1.9,-0.75) node[right, black] {long-distance link};
+  \draw[very thick, scMem] (5.4,-0.75) -- (6.1,-0.75) node[right, black] {campus link};
+  \draw[thick] (8.8,-0.75) -- (9.5,-0.75) node[right, black] {last-mile link};
+\end{tikzpicture}
+\caption{Services spread over several sites exchange data over long-distance links (left). On one campus those exchanges are local, and each request needs a single long-distance trip (right). U marks a user.}
+\label{fig:hub}
+\end{figure}
+
+\subsection{When One Campus Is Faster}
+
+Concentration lengthens the path to users and shortens the path between services. We computed the first effect from the coordinates of 34{,}006 cities with at least 15{,}000 residents, 3.9 billion people in all~\cite{geonames}. Sites were chosen from cities of over one million residents to minimize the population-weighted distance. Distances were converted to round-trip time (RTT) at 3.2 times the speed-of-light latency, in line with the inflation of just over three measured on today's Internet~\cite{bozkurt2017}.
+
+
+\begin{table}[!htbp]
+\centering
+\caption{Modeled round-trip time from users to the nearest site, for the best placement of a given number of sites. Last-mile and server delays are excluded.}
+\label{tab:rtt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Number of sites} & 1 & 2 & 3 & 4 & 8 & 16 \\
+\midrule
+Mean RTT (ms) & 128 & 80 & 57 & 49 & 30 & 19 \\
+95th percentile RTT (ms) & 293 & 201 & 114 & 114 & 69 & 46 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A single campus is thus slower for a simple request (Table~\ref{tab:rtt}). It gains when answering a request requires services in different places to consult each other in sequence. Large services already fan a request out to many servers, where the slowest reply sets the response time~\cite{dean2013}. If a request makes $n$ serial exchanges between sites, and connections are terminated at the edge so that only one long trip to the user is needed, the network time is
+\begin{equation}
+T_{\text{many}} = R_8 + n R_x, \qquad T_{\text{one}} = R_1 + n R_\ell,
+\end{equation}
+with $R_1 = 128$~ms, $R_8 = 30$~ms, a campus round trip of $R_\ell = 0.5$~ms, and $R_x = 99$~ms, the mean RTT from each of the eight sites to its nearest neighbor. The two are equal at $n \approx 1$ (Figure~\ref{fig:latency}). Without edge termination, a new connection needs about three long trips and the break-even rises to $n \approx 3$.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.74\textwidth, height=6.4cm,
+  xmin=0, xmax=6, ymin=0, ymax=680,
+  xtick={0,1,2,3,4,5,6}, ytick={0,200,400,600},
+  xlabel={Serial exchanges between sites per request},
+  ylabel={Network time (ms)},
+  axis lines=left, tick align=outside,
+  ymajorgrids, grid style={gray!20},
+  every axis label/.append style={font=\small}, tick label style={font=\small},
+  clip=false]
+  \addplot[scPow, very thick, mark=square*, mark size=2pt, samples at={0,1,...,6}] {29.6+98.6*x};
+  \addplot[scROM, very thick, mark=*, mark size=2pt, samples at={0,1,...,6}] {127.8+0.5*x};
+  \node[anchor=east, font=\small] at (axis cs:4.75,540) {Eight sites};
+  \node[anchor=south, font=\small] at (axis cs:4.8,140) {One campus};
+\end{axis}
+\end{tikzpicture}
+\caption{Modeled network time per request with edge termination. One campus is slower for requests that need no exchange between sites and faster for those that need two or more.}
+\label{fig:latency}
+\end{figure}
+
+Whether the Internet as a whole would speed up depends on how often requests cross sites today, and operators already place related services together to avoid this. The likeliest gains are for agents, analytics, and applications that combine data from several providers. Protocol overhead also deserves attention: fetching the HTML of a popular page takes a median of about 37 times the speed-of-light latency~\cite{bozkurt2017}, so fewer round trips can matter more than shorter ones.
+
+\subsection{Network Power}
+
+The energy saved by shorter paths is modest. Fixed-line transmission used about 0.06~kWh/GB in 2015, halving roughly every two years~\cite{aslan2018}. Applied to the 2.8~ZB of traffic between data centers forecast for 2021~\cite{cisco2018five}, this gives at most about 21~TWh. The true saving would be smaller, because that intensity includes access networks and because network equipment draws much of its power regardless of load~\cite{mytton2024}. Concentration should be justified by latency and by heat and power engineering, not by transmission energy.
+
+\subsection{Power, Cooling, and Risk at One Site}
+
+\begin{itemize}
+    \item \textbf{Power.} Hosting all of today's data center load would take 55~GW of continuous supply. That is about 11 times the 5~GW planned for Meta's Hyperion, among the largest campuses announced~\cite{spectrum2026}. The first Slab City would have to be a multi-gigawatt AI and data hub, not the whole Internet.
+    \item \textbf{Cooling.} Rejecting 55~GW by evaporation alone would consume about 23~m$^3$ of water per second. Once-through seawater warmed by 10~$^\circ$C would need about 1400~m$^3$ per second. A coastal or cold site, and reuse of the heat, would be essential.
+    \item \textbf{Failure.} One site is a single point of failure for earthquakes, grid faults, war, and operator error. At least one distant mirror holding user data and critical services is needed, which returns some traffic to long links.
+    \item \textbf{Law and control.} Many countries restrict where personal data may be held, and one campus would concentrate economic and political power. Section~\ref{sec:contain} returns to this point.
+\end{itemize}
+
+With three hubs instead of one, the mean RTT falls from 128 to 57~ms and no single failure is total. We regard this as the more realistic long-term design.
+
+\section{Security: Immutable Data and Code}
+\label{sec:security}
+
+\subsection{Read-Only Is Not Immutable}
+
+Operating systems enforce read-only files in software. Linux normally reads a file into RAM and serves every later access from this shared copy, the page cache. The disk may be protected, but the copy is ordinary writable memory, and three groups of kernel flaws have let unprivileged users change it:
+\begin{itemize}
+    \item \textbf{Dirty Pipe} (CVE-2022-0847) allowed writes to cached pages of any readable file, including immutable files and files on read-only mounts~\cite{kellermann2022}.
+    \item \textbf{Copy Fail} (CVE-2026-31431) used a logic error in the kernel's \texttt{authencesn} cryptographic code, reached through \texttt{AF\_ALG} and \texttt{splice()}, to write four chosen bytes into the page cache~\cite{copyfail2026}.
+    \item \textbf{Dirty Frag} (CVE-2026-43284 and CVE-2026-43500) achieved similar writes through in-place decryption in the IPsec ESP and RxRPC networking code~\cite{dirtyfrag2026, certdirtyfrag}.
+\end{itemize}
+In each case an attacker can alter the cached copy of a privileged program such as \texttt{su} and gain root access, while the file on disk need not change.
+
+ROM alone does not solve this problem. Dirty Pipe worked even on files mounted from a CD-ROM~\cite{kellermann2022}, because the kernel had copied them into RAM first. The protection comes from removing the copy.
+
+\subsection{Mapping Programs Directly from ROM}
+
+On a slab, ROM sits in the processor's address space, so programs can run from it in place (Figure~\ref{fig:rompath}). Linux already contains the main pieces. Its direct access (DAX) mode maps files from memory-like storage without using the page cache~\cite{linuxdax}, and the \texttt{cramfs} file system can execute programs in place from ROM~\cite{linuxcramfs}. A stray kernel write then reaches either a private copy or the ROM itself, which has no write circuit.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  bx/.style={draw, rounded corners=2pt, minimum height=0.95cm, text width=2.3cm, align=center},
+  arr/.style={->, thick}]
+  \node[font=\small\bfseries, anchor=west] at (-1.25,3.45) {Read-only file, conventional system};
+  \node[bx, fill=gray!15] (d) at (0,2.5) {Disk or ROM};
+  \node[bx, fill=scPow!25] (pc) at (4.2,2.5) {Page cache\\(RAM)};
+  \node[bx] (p1) at (8.4,2.5) {Program runs};
+  \draw[arr] (d) -- node[above] {copy} (pc);
+  \draw[arr] (pc) -- (p1);
+  \node (a1) at (4.2,1.2) {Kernel flaw};
+  \draw[arr, scPow, very thick] (a1) -- node[right, black] {overwrites copy} (pc);
+  \draw[gray!50] (-1.25,0.75) -- (9.65,0.75);
+  \node[font=\small\bfseries, anchor=west] at (-1.25,0.35) {Direct-mapped ROM on a slab};
+  \node[bx, fill=scROM!25] (rom) at (0,-0.6) {ROM district};
+  \node[bx] (p2) at (8.4,-0.6) {Program runs};
+  \draw[arr] (rom) -- node[above] {mapped in place, no copy} (p2);
+  \node (a2) at (0,-1.95) {Kernel flaw};
+  \draw[arr, scPow, very thick] (a2) -- (0,-1.27);
+  \draw[line width=2pt] (-0.6,-1.2) -- (0.6,-1.2);
+  \node[anchor=west] at (0.7,-1.45) {no write path};
+\end{tikzpicture}
+\caption{Page-cache flaws change the copy of a file held in RAM (top). Mapping ROM directly removes that copy (bottom).}
+\label{fig:rompath}
+\end{figure}
+
+\subsection{A Linux or FreeBSD Fork for ROM}
+
+A practical fork would divide the system by how often its parts change:
+\begin{itemize}
+    \item \textbf{In ROM:} the boot code, kernel text and constant data, core libraries, and all privileged programs, mapped directly.
+    \item \textbf{In Tier~2 memory:} process state, credentials, logs, user files, and configuration.
+    \item \textbf{Enforced in hardware:} privileged code may be fetched only from ROM. Without this rule, an attacker who controls the page tables could redirect execution to RAM. The rule also excludes loadable modules and run-time code generation in the kernel.
+    \item \textbf{Enforced by the kernel:} only programs in ROM may gain elevated privileges.
+\end{itemize}
+Linux offers existing direct-mapping code. FreeBSD develops its kernel and base system in one source tree, which suits a single verified image, but an equivalent mapping path would have to be confirmed or added. Space is not an obstacle: at the 28~nm density in Appendix~\ref{sec:inputs}, a 64~MB kernel image takes about 26~mm$^2$ and a 4~GB base system about 16~cm$^2$.
+
+\subsection{What ROM Does and Does Not Protect}
+
+\begin{table}[!htbp]
+\centering
+\caption{Effect of direct-mapped ROM on common threats, assuming that the hardware and kernel rules above are enforced.}
+\label{tab:threats}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.33\textwidth}>{\raggedright\arraybackslash}p{0.13\textwidth}>{\raggedright\arraybackslash}p{0.46\textwidth}@{}}
+\toprule
+\textbf{Threat} & \textbf{Effect} & \textbf{Reason or remaining need} \\
+\midrule
+Page-cache overwrite of programs & Stopped & No writable copy exists. \\
+\addlinespace
+Altered or deleted archives, including by ransomware & Stopped & Stored bits cannot change. Access can still be blocked. \\
+\addlinespace
+Implants in boot code or kernel text & Stopped & A reset returns to the printed code. \\
+\addlinespace
+Memory bit flips in model weights & Stopped & Such flips have cut model accuracy by up to 80\% on a GPU~\cite{gpuhammer2025}. Adapters and KV caches remain exposed. \\
+\addlinespace
+Overwrite of configuration, such as \texttt{/etc/passwd} & Not stopped & These files change, so they stay in RAM and need separate protection. \\
+\addlinespace
+Corruption of kernel data, stolen credentials & Not stopped & Both reside in writable memory. \\
+\addlinespace
+Flaws in the ROM code itself & Made worse & The code cannot be edited in place. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+ROM thus protects integrity, not correctness or secrecy (Table~\ref{tab:threats}). The last row is the main cost. The \texttt{checkm8} flaw in the boot ROM of several generations of Apple devices could not be fixed by a firmware update~\cite{certcheckm8}, and a flaw shared by every machine on one campus would be more serious. We see three requirements:
+\begin{itemize}
+    \item \textbf{Repair.} A small table of signed patches can redirect faulty functions. It must be locked after boot, because it is itself a target. A corrected image is then written to a fresh tile and the old tile permanently disabled.
+    \item \textbf{A trusted writer.} The writer becomes the most sensitive machine on site. It should verify a signature before writing, and each tile should be read back and compared before use.
+    \item \textbf{Erasure.} Data that may have to be deleted, including personal data, should not be printed in readable form. It can be left in Tier~2, or encrypted under a key that can be destroyed.
+\end{itemize}
+
+\section{Containment and Oversight of AI}
+\label{sec:contain}
+
+As AI systems become more capable, several concerns recur: that powerful models could be stolen or copy themselves, that a misbehaving system could not be stopped, and that no one outside its developer could check what is running. Computing hardware is a practical point of control because it is detectable, excludable, and quantifiable~\cite{sastry2024}. A slab strengthens these properties, since it cannot be moved, resold, or hidden easily.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  bx/.style={draw, rounded corners=2pt, minimum height=0.95cm, align=center},
+  arr/.style={->, thick}]
+  \draw[thick, fill=gray!6] (0,0) rectangle (8.6,4.3);
+  \node[font=\small\bfseries, anchor=north west] at (0.1,4.2) {Campus boundary};
+  \foreach \x/\n/\c in {0.5/{Model A}/scROM!25,3.1/{Model B}/scROM!25,5.7/{Isolated}/gray!30} {
+    \node[bx, fill=\c, minimum width=2.1cm, anchor=west] at (\x,2.75) {\n};
+  }
+  \foreach \x in {1.55,4.15} {
+    \draw[thick, scPow] (\x,1.0) -- (\x,2.27);
+    \fill[scPow] (\x,1.62) circle (2.2pt);
+  }
+  \draw[thick, scPow] (6.75,1.0) -- (6.75,1.4) -- (7.05,1.75);
+  \draw[thick, scPow] (6.75,1.85) -- (6.75,2.27);
+  \draw[very thick, scPow] (0.6,1.0) -- (8.0,1.0);
+  \node[anchor=north] at (4.3,0.85) {Power, with a physical switch for each district};
+  \node[bx, fill=scMem!25, minimum width=1.9cm] (g) at (10.2,2.75) {Monitored\\gateway};
+  \node[bx, minimum width=1.3cm] (u) at (12.8,2.75) {Users};
+  \draw[<->, thick] (8.6,2.75) -- (g); \draw[<->, thick] (g) -- (u);
+  \node[bx, fill=scNew!35, minimum width=4.2cm] (k) at (4.3,5.4) {Writer and switches: people only};
+  \draw[arr] (k) -- (4.3,4.3);
+\end{tikzpicture}
+\caption{Containment layers. Each district has its own power switch, all traffic passes one monitored gateway, and control of the writer and switches is kept outside the reach of the models.}
+\label{fig:contain}
+\end{figure}
+
+\subsection{Weights That Stay in Place}
+
+A RAND study of model theft recommends keeping all copies of weights in a small number of controlled and monitored systems~\cite{nevo2024}. A slab takes this further. Its weights are wiring beside arithmetic units, so they need no path to the network. The circuit used to verify a new tile can be permanently disabled once the tile passes.
+
+An attacker could still try to encode weights in a model's answers. Because weights are large and answers are small, limits on outgoing traffic are an effective defense~\cite{rinberg2025}. The 28~nm district of Section~\ref{sec:power} produces 9{,}000 to 14{,}000 tokens per second. At about 17~bits per token, its entire output would need 14 to 20 days to carry the 35~GB of weights that it holds. If no more than 1\% of the output could be diverted without detection, this becomes about four years. Compressed weights would leak sooner, and an attack using many districts would be faster, so the limit must also apply to the campus as a whole.
+
+\subsection{Switching Off a Part}
+
+Shutdown by software depends on the cooperation of the system being shut down. In controlled tests, some language models interfered with a shutdown script even when told not to~\cite{schlatter2025}. The incentive for a goal-directed system to avoid being switched off has also been studied in theory~\cite{hadfield2016}.
+
+The power islands of Figure~\ref{fig:plan} allow a different method. A district can be disconnected by a physical switch that no program can operate, while its neighbors keep running. This makes intervention less costly, and so more likely to be used in time. Power removal alone leaves the weights in place, because ROM is permanent. A district that must never run again needs a fuse that is blown on retirement, or physical destruction.
+
+\subsection{Who Controls the Writer}
+\label{sec:writer}
+
+A machine that can extend itself raises a serious question. If an AI system could direct the writer, it could give itself new hardware. We therefore treat the following as requirements, not options:
+\begin{itemize}
+    \item Software, including AI, may propose a district. Only people may authorize one, with signatures from at least two independent parties.
+    \item The writer, the power switches, and the gateway run on separate, simple systems with no connection to the models.
+    \item Every written pattern is recorded in a log that outside inspectors can compare with the silicon.
+\end{itemize}
+The growth cycle in Figure~\ref{fig:grow} is thus deliberately interrupted by a human decision.
+
+\subsection{What Containment Can and Cannot Do}
+
+\begin{table}[!htbp]
+\centering
+\caption{Public concerns about AI, what the design offers, and what it leaves open.}
+\label{tab:concerns}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.36\textwidth}>{\raggedright\arraybackslash}p{0.35\textwidth}@{}}
+\toprule
+\textbf{Concern} & \textbf{What the design offers} & \textbf{What remains} \\
+\midrule
+Theft or self-copying of models & Weights have no network path, and output is limited & Original files used for training and printing; insiders \\
+\addlinespace
+Loss of control & Physical switch for each district & Someone must notice a problem and act \\
+\addlinespace
+Hidden or unapproved systems & Fixed site, logged writing, inspection & AI running elsewhere \\
+\addlinespace
+Harmful answers or actions & Central monitoring at the gateway & Containment does not make a model truthful or safe \\
+\addlinespace
+Energy use & Lower energy per token, mainly at low latency & Cheaper AI may lead to greater use \\
+\addlinespace
+Concentration of power & One place to regulate and audit & One place to capture, censor, or attack \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The design supports oversight but does not replace it (Table~\ref{tab:concerns}). A contained model still reaches the world through its answers and through any tools it is allowed to use. Central monitoring also creates a risk to privacy, so the gateway should measure traffic volume and patterns by default and not retain what users say.
+
+The last row is the hardest to resolve. The features that let a responsible operator contain AI would let an irresponsible one control access to it. Proposals for verifying large AI training runs face a related problem and rely on inspection that protects confidential data~\cite{shavit2023}. For Slab City, we suggest several hubs under separate jurisdictions, independent inspectors with access to the writing log, published rules for isolating a district, and a right of appeal for those affected. Under those conditions, society could gain AI that uses less energy where fast answers matter, whose hardware can be examined, and any part of which can be stopped.
+
+\section{Why Not Orbit?}
+\label{sec:space}
+
+Orbital data centers promise near-continuous sunlight, and their proponents do not claim that the physics forbids them. Heat, launch, and repair are the main difficulties. A two-sided radiator at 57~$^\circ$C with emissivity 0.9 rejects about 1.2~kW/m$^2$, before any absorbed sunlight is counted. Each gigawatt then needs at least 0.8~km$^2$ of radiator, plus about 2.4~km$^2$ of solar panels at 30\% efficiency. Google's study finds that launch prices near \$200/kg, which it considers possible by the mid-2030s, would make launch cost comparable to terrestrial energy cost~\cite{suncatcher2025}.
+
+Slab City attacks the other side of the problem by reducing the energy each token needs. It can use water or air for cooling, can be repaired by hand, and can be extended in place. An efficient slab also reduces the power that would have to be generated anywhere, whether on the ground or in space.
+
+\section{Architectural Constraints and Trade-Offs}
+
+Table~\ref{tab:tradeoffs} summarizes the principal constraints.
+
+\begin{table}[!htbp]
+\centering
+\caption{Primary engineering trade-offs in the Slab City architecture}
+\label{tab:tradeoffs}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.19\textwidth}>{\raggedright\arraybackslash}p{0.35\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}@{}}
+\toprule
+\textbf{Dimension} & \textbf{Advantage} & \textbf{Physical constraint} \\
+\midrule
+Lithography node & A mobile, non-EUV writer lowers fabrication complexity and enables in-place printing. & Larger geometries raise capacitance per MAC. At 130~nm the energy advantage is lost above a GPU batch of about 28--40. \\
+\addlinespace
+In-place process & Writing only top metal avoids masks and high-temperature steps. & Deposition, etch, and planarization must run in a mobile sealed enclosure. \\
+\addlinespace
+Weights-as-ROM & Eliminates weight-fetch energy for frozen inference. & Base weights cannot change. Adapters and KV caches need Tier~2 memory. \\
+\addlinespace
+Spatial expansion & Avoids destructive resurfacing; new models occupy fresh tiles. & Long-term fragmentation (``Swiss cheese'' allocation) and longer paths between old and new districts. \\
+\addlinespace
+Power delivery & Vertical delivery avoids lateral voltage droop across thin-film metal. & Requires modular, islanded power substations, which introduce boundaries within the slab. \\
+\addlinespace
+ROM-resident system code & Page-cache overwrites and persistent implants are blocked. & Flaws need a patch table and a reprint. Data that must be erasable cannot be printed in readable form. \\
+\addlinespace
+Growth in place & Capacity follows demand, and districts can be isolated. & Finite reserve area. People must control the writer. \\
+\addlinespace
+Single campus & Exchanges between services become local, and hardware can be inspected. & Longer user paths, a single point of failure, and gigawatts of supply and cooling at one site. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Prototype Roadmap}
+
+Each stage tests the assumption that most threatens the next one. Defect mapping, adaptive routing, and entropy harvesting can be tested beforehand with benchtop tools, as described in Appendix~\ref{sec:bench}.
+\begin{enumerate}
+    \item \textbf{Metal-programmed tile.} Take a prefabricated 28 or 65~nm fabric, write a small model into its top metal with a maskless tool, and measure energy per token. This replaces the estimates in Table~\ref{tab:energy} with data.
+    \item \textbf{Mobile writer.} Repeat the write with the head in a moving enclosure, beside a live tile, and check that the live tile is unharmed.
+    \item \textbf{Multi-tile district.} Join tiles into one district, exclude defects adaptively, and serve a 70B-class model. Disconnect one district while its neighbors run, and confirm that no software can restore it.
+    \item \textbf{Regional hub.} Place several districts beside the services and data they use, with edge caches and a distant mirror, and measure response times against a multi-site deployment.
+\end{enumerate}
+
+\section{Conclusion}
+
+Slab City treats AI hardware as something that stays in one place and grows, rather than as a finished product that is shipped. Our estimates support part of the vision. For low-latency inference, weight-stationary silicon could cut energy per token by about two orders of magnitude. Against heavily batched GPUs, the gain is modest at 28~nm and requires a finer fabric to become large. One campus speeds up requests that depend on several services but slows simple ones.
+
+The same physical facts support security and control. Code mapped directly from ROM removes a proven route to root access, weights without a network path are hard to steal, and a district with its own switch can be stopped without stopping the rest. These benefits depend on choices that hardware cannot enforce: that repair is designed in from the start, that people control the writer, and that no single operator controls the only hub.
+
+The most direct next step is to write weights into the top metal of a conventionally made tile and measure its energy per token. That result would settle more than any further modeling.
+
+\appendix
+\section{Model Inputs}
+\label{sec:inputs}
+
+Table~\ref{tab:inputs} lists the inputs behind Section~\ref{sec:power}. Entries marked ``assumed'' are our own choices and should be replaced as measurements become available.
+
+\begin{table}[!htbp]
+\centering
+\caption{Inputs to the energy, area, and printing estimates.}
+\label{tab:inputs}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.36\textwidth}>{\raggedright\arraybackslash}p{0.33\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}@{}}
+\toprule
+\textbf{Quantity} & \textbf{Value} & \textbf{Source} \\
+\midrule
+HBM2 read energy & 3.97 pJ/bit & \cite{oconnor2017} \\
+Supply voltage at 130, 65, 28 nm & 1.2, 1.0, 0.9 V & assumed \\
+Supply voltage at 6 nm & 0.75 V & assumed \\
+Contacted gate pitch at 130, 65, 28, 6 nm & 319, 220, 117, 57 nm & assumed, typical values \\
+ROM density at 65 nm & 4967 Kb/mm$^2$ & \cite{bitrom2025} \\
+ROM density at 28 nm & 19{,}660 Kb/mm$^2$ & prior design listed in \cite{bitrom2025} \\
+ROM density at 130 nm & 65 nm value divided by 4 & assumed area scaling \\
+Fab electricity per wafer & 7.0 GJ (130 nm), 12.1 GJ (32 nm) & \cite{bol2011} \\
+Wafer diameter & 300 mm & assumed for all nodes \\
+Memory and periphery area & equal to ROM area & assumed \\
+Wire capacitance, activity & 0.2 pF/mm, 0.25 & assumed \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\FloatBarrier
+\section{Benchtop Prototype Tests}
+\label{sec:bench}
+
+Several parts of the write loop (Figure~\ref{fig:loop}) do not depend on a fine process node and can be tested without a commercial fab. We propose three parallel tracks (Figure~\ref{fig:tracks}).
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  tr/.style={draw, rounded corners=2pt, minimum height=1.05cm, text width=3.7cm, align=center},
+  arr/.style={->, thick}]
+  \node[tr, fill=scROM!15] (a) at (0,2.7) {A. Maskless silicon\\(2~$\mu$m)};
+  \node[tr, fill=scNew!25] (b) at (0,1.35) {B. Printed interconnect\\(100~$\mu$m)};
+  \node[tr, fill=scMem!20] (c) at (0,0) {C. FPGA emulator};
+  \node[tr] (ea) at (5.2,2.7) {Defect maps, routing yield, entropy};
+  \node[tr] (eb) at (5.2,1.35) {Tile-to-tile links};
+  \node[tr] (ec) at (5.2,0) {Scheduling, energy versus batch size};
+  \node[tr, text width=2.9cm, minimum height=1.9cm, fill=gray!12] (s) at (10.1,1.35) {Stage 1:\\metal-programmed 28 or 65~nm tile};
+  \draw[arr] (a) -- (ea); \draw[arr] (b) -- (eb); \draw[arr] (c) -- (ec);
+  \draw[arr] (ea.east) -- (s.west |- 0,1.85);
+  \draw[arr] (eb.east) -- (s.west);
+  \draw[arr] (ec.east) -- (s.west |- 0,0.85);
+\end{tikzpicture}
+\caption{Benchtop tracks, the evidence each provides, and the first roadmap stage that they inform.}
+\label{fig:tracks}
+\end{figure}
+
+\paragraph{Track A: maskless silicon.} An open-source stepper built around a digital light projector reaches an optical resolution below 2~$\mu$m for about \$3000 in parts, and is intended for devices such as NMOS transistors~\cite{gonzalez2025}. It can exercise the full loop of scanning, mapping, rerouting, writing, and testing on real silicon.
+
+\paragraph{Track B: printed interconnect.} Commercial direct-ink and inkjet printers deposit conductive traces about 100~$\mu$m wide~\cite{voltera, dragonfly}. This is far too coarse for weights, but suitable for testing links and power connections across the uneven joints between tiles.
+
+\paragraph{Track C: logic emulator.} An FPGA board can hold a small model's weights either in on-chip memory, standing in for ROM, or in external DRAM. Measuring both while varying the batch size tests the form of Eq.~(\ref{eq:gpu}) and the scheduler, though not the absolute energy of a slab. The same board can test the direct-mapped system image of Section~\ref{sec:security}.
+
+\begin{table}[!htbp]
+\centering
+\caption{Proposed measurements and pass criteria. The thresholds are design targets.}
+\label{tab:bench}
+\begin{tabular}{@{}c>{\raggedright\arraybackslash}p{0.40\textwidth}>{\raggedright\arraybackslash}p{0.44\textwidth}@{}}
+\toprule
+\textbf{Track} & \textbf{Measurement} & \textbf{Pass criterion} \\
+\midrule
+A & Deliberately placed faults found and bypassed & No misses in 300 faults (miss rate below 1\% at 95\% confidence) \\
+\addlinespace
+A & Min-entropy and drift of defect-based noise sources & Passes SP~800-90B health tests across the operating temperature range~\cite{nist80090b} \\
+\addlinespace
+B & Resistance and failures of links across tile joints & Stable after repeated thermal cycling \\
+\addlinespace
+C & Energy per token, on-chip versus external weights, at batch sizes 1--64 & Saving falls with batch size as Eq.~(\ref{eq:gpu}) predicts \\
+\addlinespace
+C & Known page-cache flaws, on an isolated and deliberately unpatched kernel, with programs cached and with programs mapped from read-only memory & Program contents change in the cached case and never in the mapped case \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{What these tests cannot show.} Benchtop silicon will not demonstrate an energy saving. Extending the scaling of Section~\ref{sec:power} to 2~$\mu$m, at supply voltages of 3.3--5~V, gives roughly 240--550~pJ per weight. Fetching a 16-bit weight from HBM costs about 64~pJ. Density is equally limiting: at about 5~Kb/mm$^2$, one square centimeter of ROM holds some 130{,}000 4-bit weights, and a 70B model would cover 53~m$^2$. Such extrapolation is crude, but the margin is large enough that the energy claim must be tested on the finer fabric of Stage~1.
+
+\FloatBarrier
+\begin{thebibliography}{99}
+\small\raggedright
+
+\bibitem{iea2026} International Energy Agency. \textit{Key Questions on Energy and AI}, executive summary. IEA, Paris, 2026. \url{https://www.iea.org/reports/key-questions-on-energy-and-ai/executive-summary}
+
+\bibitem{shehabi2024} A.~Shehabi, S.~J. Smith, A.~Hubbard, A.~Newkirk, N.~Lei, M.~A.~B. Siddik, B.~Holecek, J.~Koomey, E.~Masanet, and D.~Sartor. \textit{2024 United States Data Center Energy Usage Report}. Lawrence Berkeley National Laboratory, LBNL-2001637, 2024. \href{https://doi.org/10.71468/P1WC7Q}{doi:10.71468/P1WC7Q}
+
+\bibitem{masanet2020} E.~Masanet, A.~Shehabi, N.~Lei, S.~Smith, and J.~Koomey. Recalibrating global data center energy-use estimates. \textit{Science}, 367(6481):984--986, 2020. \href{https://doi.org/10.1126/science.aba3758}{doi:10.1126/science.aba3758}
+
+\bibitem{horowitz2014} M.~Horowitz. Computing's energy problem (and what we can do about it). In \textit{IEEE International Solid-State Circuits Conference (ISSCC)}, pages 10--14, 2014. \href{https://doi.org/10.1109/ISSCC.2014.6757323}{doi:10.1109/ISSCC.2014.6757323}
+
+\bibitem{oconnor2017} M.~O'Connor, N.~Chatterjee, D.~Lee, J.~Wilson, A.~Agrawal, S.~W. Keckler, and W.~J. Dally. Fine-grained DRAM: energy-efficient DRAM for extreme bandwidth systems. In \textit{IEEE/ACM International Symposium on Microarchitecture (MICRO)}, pages 41--54, 2017. \href{https://doi.org/10.1145/3123939.3124545}{doi:10.1145/3123939.3124545}
+
+\bibitem{gholami2024} A.~Gholami, Z.~Yao, S.~Kim, C.~Hooper, M.~W. Mahoney, and K.~Keutzer. AI and memory wall. \textit{IEEE Micro}, 44(3):33--39, 2024. \href{https://doi.org/10.1109/MM.2024.3373763}{doi:10.1109/MM.2024.3373763}
+
+\bibitem{jouppi2017} N.~P. Jouppi, C.~Young, N.~Patil, D.~Patterson, et~al. In-datacenter performance analysis of a tensor processing unit. In \textit{International Symposium on Computer Architecture (ISCA)}, pages 1--12, 2017. \href{https://doi.org/10.1145/3079856.3080246}{doi:10.1145/3079856.3080246}
+
+\bibitem{heise2026} heise online. AI inference cast in silicon: Taalas announces HC1 chip. 2026. \url{https://heise.de/-11185112}
+
+\bibitem{nyu2026} NYU Shanghai Research and Instructional Technology Services. Taalas HC1: Hardwiring Llama~3.1 into silicon for 17,000 tokens/second. 2026. \url{https://rits.shanghai.nyu.edu/ai/taalas-hc1-hardwiring-llama-3-1-into-silicon-for-17000-tokens-second/}
+
+\bibitem{ankhdjet2026} M.~Pai. Ankhdjet: an open-source compiler for mask-programmed ternary compute-in-ROM on an open PDK. \href{https://arxiv.org/abs/2608.26206}{arXiv:2608.26206}, 2026.
+
+\bibitem{hnlpu2025} Y.~Liu, Y.~Chen, Y.~Zhao, Y.~Hao, et~al. Hardwired-Neurons Language Processing Units as general-purpose cognitive substrates. \href{https://arxiv.org/abs/2508.16151}{arXiv:2508.16151}, 2025.
+
+\bibitem{bitrom2025} W.~Zhang, X.~Li, S.~Ando, and K.~Yoshioka. BitROM: weight reload-free CiROM architecture towards billion-parameter 1.58-bit LLM inference. \href{https://arxiv.org/abs/2509.08542}{arXiv:2509.08542}, 2025.
+
+\bibitem{lie2023} S.~Lie. Cerebras architecture deep dive: first look inside the hardware/software co-design for deep learning. \textit{IEEE Micro}, 43(3):18--30, 2023. \href{https://doi.org/10.1109/MM.2023.3256384}{doi:10.1109/MM.2023.3256384}
+
+\bibitem{mapper2019} M.~Wieland, J.~Pradelles, S.~Landis, L.~Pain, G.~Rademaker, I.~Servin, G.~De~Boer, P.~Brandt, R.~J.~A. Jager, and S.~W.~H.~K. Steenbrink. Performance validation of Mapper's FLX-1200. In \textit{Proc.\ SPIE 10958}, 109580I, 2019. \href{https://doi.org/10.1117/12.2514920}{doi:10.1117/12.2514920}
+
+\bibitem{khumpuang2015} S.~Khumpuang and S.~Hara. A MOSFET fabrication using a maskless lithography system in clean-localized environment of minimal fab. \textit{IEEE Transactions on Semiconductor Manufacturing}, 28(3):393--398, 2015. \href{https://doi.org/10.1109/TSM.2015.2429572}{doi:10.1109/TSM.2015.2429572}
+
+\bibitem{suncatcher2025} B.~Ag\"uera~y~Arcas, T.~Beals, M.~Biggs, J.~V. Bloom, T.~Fischbacher, K.~Gromov, U.~K\"oster, R.~Pravahan, and J.~Manyika. Towards a future space-based, highly scalable AI infrastructure system design. \href{https://arxiv.org/abs/2511.19468}{arXiv:2511.19468}, 2025.
+
+\bibitem{koren1998} I.~Koren and Z.~Koren. Defect tolerance in VLSI circuits: techniques and yield analysis. \textit{Proceedings of the IEEE}, 86(9):1819--1838, 1998. \href{https://doi.org/10.1109/5.705525}{doi:10.1109/5.705525}
+
+\bibitem{herder2014} C.~Herder, M.-D. Yu, F.~Koushanfar, and S.~Devadas. Physical unclonable functions and applications: a tutorial. \textit{Proceedings of the IEEE}, 102(8):1126--1141, 2014. \href{https://doi.org/10.1109/JPROC.2014.2320516}{doi:10.1109/JPROC.2014.2320516}
+
+\bibitem{nist80090b} M.~S\"onmez~Turan, E.~Barker, J.~Kelsey, K.~A. McKay, M.~L. Baish, and M.~Boyle. \textit{Recommendation for the Entropy Sources Used for Random Bit Generation}. NIST SP~800-90B, 2018. \href{https://doi.org/10.6028/NIST.SP.800-90B}{doi:10.6028/NIST.SP.800-90B}
+
+\bibitem{yang2026} Z.~Yang and W.~Armour. Measuring the inference energy efficiency of open-weight LLMs across benchmarks, reasoning modes, and hardware. \href{https://arxiv.org/abs/2610.14389}{arXiv:2610.14389}, 2026.
+
+\bibitem{chung2026} J.-W. Chung, R.~Wu, J.~J. Ma, and M.~Chowdhury. Where do the joules go? Diagnosing inference energy consumption. \href{https://arxiv.org/abs/2601.22076}{arXiv:2601.22076}, 2026.
+
+\bibitem{stillmaker2017} A.~Stillmaker and B.~Baas. Scaling equations for the accurate prediction of CMOS device performance from 180~nm to 7~nm. \textit{Integration}, 58:74--81, 2017. \href{https://doi.org/10.1016/j.vlsi.2017.02.002}{doi:10.1016/j.vlsi.2017.02.002}. Erratum: \href{https://doi.org/10.1016/j.vlsi.2019.04.006}{doi:10.1016/j.vlsi.2019.04.006}
+
+\bibitem{kwon2023} W.~Kwon, Z.~Li, S.~Zhuang, Y.~Sheng, L.~Zheng, C.~H. Yu, J.~Gonzalez, H.~Zhang, and I.~Stoica. Efficient memory management for large language model serving with PagedAttention. In \textit{Symposium on Operating Systems Principles (SOSP)}, pages 611--626, 2023. \href{https://doi.org/10.1145/3600006.3613165}{doi:10.1145/3600006.3613165}
+
+\bibitem{bol2011} D.~Bol, S.~Boyd, and D.~Dornfeld. Life-cycle energy demand of computational logic: from high-performance 32~nm CPU to ultra-low-power 130~nm MCU. In \textit{IEEE International Symposium on Sustainable Systems and Technology (ISSST)}, 2011. \url{https://escholarship.org/uc/item/75w0k790}
+
+\bibitem{ciscoblog2018} Cisco. Acceleration of multicloud era: Global Cloud Index findings. Cisco Blogs, 2018. \url{https://blogs.cisco.com/news/acceleration-of-multicloud-era}
+
+\bibitem{cisco2018} Cisco. Global Cloud Index projects cloud traffic to represent 95 percent of total data center traffic by 2021. News release, 5~February 2018. \url{https://newsroom.cisco.com/c/r/newsroom/en/us/a/y2018/m02/global-cloud-index-projects-cloud-traffic-to-represent-95-percent-of-total-data-center-traffic-by-2021.html}
+
+\bibitem{cisco2018five} Cisco. Five things that are bigger than the Internet: findings from this year's Global Cloud Index. Cisco Blogs, 2018. \url{https://blogs.cisco.com/datacenter/five-things-that-are-bigger-than-the-internet-findings-from-this-years-global-cloud-index}
+
+\bibitem{geonames} GeoNames geographical database, accessed through the \texttt{geonamescache} Python package, version 3.0.2. \url{https://www.geonames.org}
+
+\bibitem{bozkurt2017} I.~N. Bozkurt, A.~Aguirre, B.~Chandrasekaran, P.~B. Godfrey, G.~Laughlin, B.~Maggs, and A.~Singla. Why is the Internet so slow?! In \textit{Passive and Active Measurement (PAM)}, pages 173--187, 2017. \href{https://doi.org/10.1007/978-3-319-54328-4_13}{doi:10.1007/978-3-319-54328-4\_13}
+
+\bibitem{dean2013} J.~Dean and L.~A. Barroso. The tail at scale. \textit{Communications of the ACM}, 56(2):74--80, 2013. \href{https://doi.org/10.1145/2408776.2408794}{doi:10.1145/2408776.2408794}
+
+\bibitem{aslan2018} J.~Aslan, K.~Mayers, J.~G. Koomey, and C.~France. Electricity intensity of Internet data transmission: untangling the estimates. \textit{Journal of Industrial Ecology}, 22(4):785--798, 2018. \href{https://doi.org/10.1111/jiec.12630}{doi:10.1111/jiec.12630}
+
+\bibitem{mytton2024} D.~Mytton, D.~Lund\'en, and J.~Malmodin. Network energy use not directly proportional to data volume: the power model approach for more reliable network energy consumption calculations. \textit{Journal of Industrial Ecology}, 28(4):966--980, 2024. \href{https://doi.org/10.1111/jiec.13512}{doi:10.1111/jiec.13512}
+
+\bibitem{spectrum2026} M.~S. Smith. What will it take to build the world's largest data center? \textit{IEEE Spectrum}, 2026. \url{https://spectrum.ieee.org/5gw-data-center}
+
+\bibitem{gonzalez2025} B.~J. Gonzalez, E.~Bourcart, J.~K. Wirant, M.~Juan, J.~Wang, and M.~T. Moneck, with the Hacker Fab. A low-cost, open-source maskless photolithography stepper for microfabrication. \href{https://arxiv.org/abs/2510.15082}{arXiv:2510.15082}, 2025.
+
+\bibitem{voltera} Voltera. NOVA safety information and system specifications. \url{https://docs.voltera.io/docs/nova/getting-started/nova-safety-information}
+
+\bibitem{dragonfly} Nano Dimension. DragonFly IV product brochure, 2025. \url{https://www.nano-di.com/wp-content/uploads/2025/08/DragonFly-IV-Flyer-Brochure-Web-1.pdf}
+
+\bibitem{kellermann2022} M.~Kellermann. The Dirty Pipe vulnerability (CVE-2022-0847). 2022. \url{https://dirtypipe.cm4all.com/}
+
+\bibitem{copyfail2026} Theori and Xint Code. Copy Fail (CVE-2026-31431). 2026. \url{https://copy.fail/}
+
+\bibitem{dirtyfrag2026} H.~Kim. Dirty Frag (CVE-2026-43284, CVE-2026-43500). 2026. \url{https://github.com/V4bel/dirtyfrag}
+
+\bibitem{certdirtyfrag} CERT Coordination Center. Vulnerability Note VU\#980487. 2026. \url{https://kb.cert.org/vuls/id/980487}
+
+\bibitem{linuxdax} Linux kernel documentation. Direct access for files. \url{https://docs.kernel.org/filesystems/dax.html}
+
+\bibitem{linuxcramfs} Linux kernel documentation. Cramfs: cram a filesystem onto a small ROM. \url{https://docs.kernel.org/filesystems/cramfs.html}
+
+\bibitem{gpuhammer2025} C.~S. Lin, J.~Qu, and G.~Saileshwar. GPUHammer: Rowhammer attacks on GPU memories are practical. In \textit{USENIX Security Symposium}, pages 5719--5738, 2025. \url{https://www.usenix.org/conference/usenixsecurity25/presentation/lin-shaopeng}
+
+\bibitem{certcheckm8} CERT Coordination Center. Vulnerability Note VU\#941987. 2019. \url{https://kb.cert.org/vuls/id/941987/}
+
+\bibitem{sastry2024} G.~Sastry, L.~Heim, H.~Belfield, M.~Anderljung, M.~Brundage, J.~Hazell, et~al. Computing power and the governance of artificial intelligence. \href{https://arxiv.org/abs/2402.08797}{arXiv:2402.08797}, 2024.
+
+\bibitem{nevo2024} S.~Nevo, D.~Lahav, A.~Karpur, Y.~Bar-On, H.~A. Bradley, and J.~Alstott. \textit{Securing AI Model Weights: Preventing Theft and Misuse of Frontier Models}. RAND Corporation, RR-A2849-1, 2024. \url{https://www.rand.org/pubs/research_reports/RRA2849-1.html}
+
+\bibitem{rinberg2025} R.~Rinberg, A.~Karvonen, A.~Hoover, D.~Reuter, and K.~Warr. Verifying LLM inference to detect model weight exfiltration. \href{https://arxiv.org/abs/2511.02620}{arXiv:2511.02620}, 2025.
+
+\bibitem{schlatter2025} J.~Schlatter, B.~Weinstein-Raun, and J.~Ladish. Incomplete tasks induce shutdown resistance in some frontier LLMs. \href{https://arxiv.org/abs/2509.14260}{arXiv:2509.14260}, 2025.
+
+\bibitem{hadfield2016} D.~Hadfield-Menell, A.~Dragan, P.~Abbeel, and S.~Russell. The off-switch game. \href{https://arxiv.org/abs/1611.08219}{arXiv:1611.08219}, 2016.
+
+\bibitem{shavit2023} Y.~Shavit. What does it take to catch a Chinchilla? Verifying rules on large-scale neural network training via compute monitoring. \href{https://arxiv.org/abs/2303.11341}{arXiv:2303.11341}, 2023.
+
+\end{thebibliography}
+\end{document}
