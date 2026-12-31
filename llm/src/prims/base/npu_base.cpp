@@ -3,6 +3,7 @@
 #include "utils/memory_utils.h"
 #include "utils/prim_utils.h"
 #include "utils/print_utils.h"
+#include "utils/slab_utils.h"
 #include "utils/system_utils.h"
 
 void NpuBase::parseAddress(json j) {
@@ -176,7 +177,20 @@ int NpuBase::taskCoreDefault(TaskCoreContext &context) {
     // 检查是否满足auto_pd的条件，若是，则将T参数设置为1，并重新初始化
     if (prim_context->auto_pd_ &&
         prim_context->loop_cnt > prim_context->auto_pd_) {
+        MarkToken(prim_context->loop_cnt - prim_context->auto_pd_);
         param_value["T"] = 1;
+
+        // These sizes were worked out for the whole prompt. The primitive is
+        // used again for each token, so scale them only once.
+        int shrink = prim_context->decodeShrink();
+        if (shrink > 1 && !sized_for_one_token) {
+            for (string key : {"N", "size", "IN", "OUT"}) {
+                auto it = param_value.find(key);
+                if (it != param_value.end())
+                    it->second = CeilingDivision(it->second, shrink);
+            }
+            sized_for_one_token = true;
+        }
         initialize();
         initializeDefault();
     }
@@ -481,9 +495,31 @@ void NpuBase::prefReadData(TaskCoreContext &context, uint64_t &dram_time,
 
 #endif
 }
+
+bool NpuBase::readConstantFromRom(uint64_t &dram_time, int data_size_label) {
+    if (!SPEC_WEIGHTS_IN_ROM)
+        return false;
+
+    uint64_t bytes = (uint64_t)data_byte * data_size_label;
+    g_slab_stats.rom_read += bytes;
+
+    // ROM feeds the array while it computes. As with DRAM, the time is counted in
+    // dram_time so that only the longer of the two is charged.
+    if (HW_ROM_BITWIDTH > 0) {
+        uint64_t need_ns =
+            (bytes * 8 + HW_ROM_BITWIDTH - 1) / HW_ROM_BITWIDTH * CYCLE;
+        wait(need_ns, SC_NS);
+        dram_time += need_ns;
+    }
+    return true;
+}
+
 void NpuBase::checkStaticData(TaskCoreContext &context, uint64_t &dram_time,
                               uint64_t label_global_addr, int data_size_label,
                               string label_name, bool use_pf) {
+    if (readConstantFromRom(dram_time, data_size_label))
+        return;
+
 #if USE_NB_DRAMSYS == 0
     auto wc = context.wc;
 #endif
@@ -504,6 +540,7 @@ void NpuBase::checkStaticData(TaskCoreContext &context, uint64_t &dram_time,
         LOG_DEBUG(MEMORY)
             << name << " of Core " << context.cid
             << " weight label does not exist in SRAM, need to fetch";
+        g_slab_stats.weight_dram_read += (uint64_t)data_byte * data_size_label;
 
 #if USE_SRAM_MANAGER == 1
         sram_first_write_generic(
@@ -521,6 +558,7 @@ void NpuBase::checkStaticData(TaskCoreContext &context, uint64_t &dram_time,
         LOG_DEBUG(MEMORY) << name << " of Core " << context.cid
                           << " weight label spilled, need to fetch back, flag "
                           << flag;
+        g_slab_stats.weight_dram_read += flag;
 #if USE_SRAM_MANAGER == 1
         sram_first_write_generic(context, flag, label_global_addr, dram_time,
                                  dram_start, label_name, true,
@@ -564,6 +602,9 @@ void NpuBase::checkStaticDataTile(TaskCoreContext &context, uint64_t &dram_time,
                                   uint64_t label_global_addr,
                                   int data_size_label, string label_name,
                                   bool use_pf, int mac_size) {
+    if (readConstantFromRom(dram_time, data_size_label))
+        return;
+
     auto sram_addr = context.sram_addr;
     int sram_offset = *sram_addr;
     float *dram_start = nullptr;
@@ -576,6 +617,7 @@ void NpuBase::checkStaticDataTile(TaskCoreContext &context, uint64_t &dram_time,
         LOG_DEBUG(MEMORY)
             << name << " of Core " << context.cid
             << " weight label does not exist in SRAM, need to fetch";
+        g_slab_stats.weight_dram_read += (uint64_t)data_byte * data_size_label;
 
         int size = 0;
         for (int tile = 0; tile < data_size_label / load_size; tile++) {
@@ -590,6 +632,7 @@ void NpuBase::checkStaticDataTile(TaskCoreContext &context, uint64_t &dram_time,
     } else if (flag > 0) {
         LOG_DEBUG(MEMORY) << name << " of Core " << context.cid
                           << " weight label spilled, need to fetch back";
+        g_slab_stats.weight_dram_read += flag;
 
         int size = data_size_label * data_byte - flag;
         for (int tile = 0; tile < flag / load_size; tile++) {
