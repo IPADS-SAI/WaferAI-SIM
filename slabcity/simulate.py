@@ -1,173 +1,216 @@
 #!/usr/bin/env python3
-"""Simulate one request with weights in DRAM and with weights in ROM.
+"""Compare a chip that fetches its weights from DRAM with one that has them in ROM.
 
-Runs WaferAI-SIM twice on the same model, chip and prompt. The only difference is
-where the weights are: fetched from DRAM into SRAM, or read in place from ROM beside
-the multipliers, as in a slab. Build the simulator first with `make sim`.
+Uses the Python chip model (chip.py). --engine also runs the C++ simulator on the same
+workload, to check the Python model against it; run `make engine` first.
 """
 import argparse
 import json
 import statistics
-import subprocess
-import sys
-import time
-from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
+import chip
 import slabmodel as m
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-CONFIG = ROOT / "llm/test"
+CONFIG = chip.ROOT / "llm/test"
 HARDWARE = CONFIG / "hardware_config/default/8x8.json"
-LAYERS, STAGES, CORES_PER_STAGE = 32, 16, 4     # fills the 64 cores of 8x8.json
-HIDDEN, HEADS, HEAD, FFN = 2560, 32, 128, 9728  # the generator's defaults
-STALL_S, TRIES = 60, 3
-SETTLED = 0.5       # part of the tokens, from the end, used for the steady rate
+PLACES = ("DRAM", "ROM")
+ROM_BITS = 16384                # per cycle and core: keeps the vector unit busy
+HBM_TB_S = 3.35                 # the HBM3 of an NVIDIA H100 SXM
+BANDWIDTHS = (1, 2, 3.35, 5, 10, 20, 33.6, 60)      # TB/s for the whole chip
+BATCHES = (1, 2, 4, 8, 16, 32)
+SWEEP_TOKENS = 6                # generated tokens, enough to settle
 
 
-def model_weights():
-    """Weights used per token, from the layer sizes: attention in and out, two FFN."""
-    attention = HIDDEN * 3 * HEADS * HEAD + HEADS * HEAD * HIDDEN
-    return LAYERS * (attention + 2 * HIDDEN * FFN)
+def cores(w):
+    return len(w["chips"][0]["cores"])
 
 
-def write_configs(build, prompt, output, rom_bits):
-    """Workload, hardware and the two simulation configs. Returns their folder."""
-    folder = build / "sim-config"
-    folder.mkdir(parents=True, exist_ok=True)
-    # The simulator opens ../DRAMSys and ../font, so it runs one level inside build/.
-    for link in ("DRAMSys", "font"):
-        if not (build / link).exists():
-            (build / link).symlink_to(ROOT / link)
-    subprocess.run([sys.executable, str(CONFIG / "tool_script/workload_autogen.py"),
-                    "--T", str(prompt), "--avg_output", str(output), "--L", str(LAYERS),
-                    "--pp", str(STAGES), "--tp", f"1_{CORES_PER_STAGE}",
-                    "--output_dir", str(folder), "--output_name", "slab"], check=True)
-    (folder / f"gpt_slab_1_{CORES_PER_STAGE}.json").rename(folder / "workload.json")
+def make_chip(place, w, total_tb_s=None):
+    c = chip.Chip(weights_in_rom=place == "ROM", rom_bits=ROM_BITS)
+    if total_tb_s:
+        c = replace(c, dram_bytes_per_ns=total_tb_s * 1000 / cores(w))
+    return c
 
+
+def cache_per_core(prompt):
+    """Bytes of attention cache that one request keeps on each core."""
+    v = chip.workload(prompt, 2)["vars"]
+    layers_per_core = v["L"] // v["pp"]
+    return 2 * layers_per_core * prompt * v["C"] // v["k"]      # keys and values
+
+
+def settled(passes):
+    """Median of each quantity over the later half of the generated tokens."""
+    late = passes[1 + (len(passes) - 1) // 2:]
+    return {k: statistics.median(getattr(p, k) for p in late)
+            for k in ("time_ns", "dram_read", "dram_write", "weight_read", "macs")}
+
+
+def dram_joule(read, written):
+    return 8 * (read + written) * m.HBM_J_PER_BIT
+
+
+def table(results, w, node):
+    batch, prompt = w["vars"]["B"], w["vars"]["T"]
+    print(f"{chip.weights(w) / 1e9:.1f} billion weights, {cores(w)} cores, {batch} "
+          f"request(s), {prompt} prompt tokens")
+    print(f"\n{'':<36}" + "".join(f"{'weights in ' + p:>17}" for p in PLACES))
+    for title, pick in (("Prompt", lambda r: vars(r.passes[0])),
+                        ("Each generated token, settled", lambda r: settled(r.passes))):
+        q = [pick(results[p]) for p in PLACES]
+        print(title)
+        for label, f in (
+                ("time, ms", lambda x: x["time_ns"] / 1e6),
+                ("weights read from DRAM, GB", lambda x: x["weight_read"] / 1e9),
+                ("other DRAM traffic, GB", lambda x: (x["dram_read"] - x["weight_read"]
+                                                      + x["dram_write"]) / 1e9),
+                ("DRAM energy, mJ",
+                 lambda x: dram_joule(x["dram_read"], x["dram_write"]) * 1e3),
+                (f"weight arithmetic, mJ ({node} nm)",
+                 lambda x: x["macs"] * m.weight_energy(node) * 1e3)):
+            print(f"  {label:<34}" + "".join(f"{f(x):>17.3g}" for x in q))
+
+
+def sweep(prompt):
+    """Settled time and DRAM energy against DRAM speed and against batch size."""
+    def point(place, w, total=None):
+        s = settled(chip.run(w, make_chip(place, w, total)).passes)
+        batch = w["vars"]["B"]
+        return {"ms": s["time_ns"] / 1e6,
+                "mj": dram_joule(s["dram_read"], s["dram_write"]) * 1e3 / batch}
+    one = chip.workload(prompt, SWEEP_TOKENS)
+    many = [chip.workload(prompt, SWEEP_TOKENS, batch=b) for b in BATCHES]
+    return {place: {"bandwidth": [point(place, one, t) for t in BANDWIDTHS],
+                    "batch": [point(place, w, HBM_TB_S) for w in many]}
+            for place in PLACES}
+
+
+def draw(data, prompt, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
+
+    plt.rcParams.update({"font.size": 10, "axes.titlesize": 11, "axes.spines.top": False,
+                         "axes.spines.right": False, "axes.titlelocation": "left"})
+    style = {"DRAM": ("#B5482A", "o", "-"), "ROM": ("#1F5F8B", "s", "--")}
+    plain = FuncFormatter(lambda x, _: f"{x:g}")
+    fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.9), layout="constrained")
+    panels = ((axes[0], "bandwidth", BANDWIDTHS, "ms", (1, 2, 5, 10, 20, 50),
+               "One request", "DRAM speed, all cores (TB/s)",
+               "time per token (ms)", (0.5, 1, 2, 5, 10, 20)),
+              (axes[1], "batch", BATCHES, "ms", BATCHES,
+               f"DRAM at {HBM_TB_S:g} TB/s", "requests served together",
+               "time per step (ms)", (0.5, 1, 2, 5, 10, 20, 50, 100, 200)),
+              (axes[2], "batch", BATCHES, "mj", BATCHES,
+               f"DRAM at {HBM_TB_S:g} TB/s", "requests served together",
+               "DRAM energy per token (mJ)", None))
+    for ax, sweep_name, xs, key, xticks, title, xlabel, ylabel, yticks in panels:
+        for place in PLACES:
+            color, marker, line = style[place]
+            ax.plot(xs, [p[key] for p in data[place][sweep_name]], color=color,
+                    marker=marker, linestyle=line, label=f"weights in {place}",
+                    clip_on=False, zorder=3)
+        ax.set_xscale("log")
+        ax.xaxis.set_major_locator(FixedLocator(xticks))
+        ax.xaxis.set_minor_locator(NullLocator())
+        ax.xaxis.set_major_formatter(plain)
+        if yticks:
+            ax.set_yscale("log")
+            ax.yaxis.set_major_locator(FixedLocator(yticks))
+            ax.yaxis.set_minor_locator(NullLocator())
+            ax.yaxis.set_major_formatter(plain)
+        else:
+            ax.set_ylim(bottom=0)
+        ax.set(title=title, xlabel=xlabel, ylabel=ylabel)
+        ax.margins(0.06)
+        ax.grid(alpha=0.25)
+    full = chip.Chip().sram_bytes / cache_per_core(prompt)
+    for ax, x, y, text in ((axes[0], HBM_TB_S, 0.97, "as fast as the\nHBM of an H100"),
+                           (axes[1], full, 0.12, "attention cache\nfills the SRAM"),
+                           (axes[2], full, 0.97, "attention cache\nfills the SRAM")):
+        ax.axvline(x, color="#6B6B6B", linewidth=1, linestyle=":", zorder=1)
+        ax.annotate(text, (x, y), xytext=(6, 0), xycoords=("data", "axes fraction"),
+                    textcoords="offset points", va="top", color="#5A5A5A", fontsize=9)
+    handles, labels = axes[0].get_legend_handles_labels()
+    # below the axes; loc="outside ..." needs a newer matplotlib than Ubuntu 24.04 has
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0), ncols=2,
+               frameon=False)
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    return fig
+
+
+def check_engine(w, results):
+    """Both simulators under the C++ simulator's rules."""
+    import engine
     hardware = json.loads(HARDWARE.read_text())
-    hardware["memory"]["rom_bitwidth"] = rom_bits
-    (folder / "hardware.json").write_text(json.dumps(hardware, indent=4))
-
-    sim = json.loads((CONFIG / "simulation_config/default_spec.json").read_text())
-    sim["noc"]["one_token_decode"] = True
-    for name, in_rom in (("dram", False), ("rom", True)):
-        sim["memory"]["weights_in_rom"] = in_rom
-        (folder / f"{name}.json").write_text(json.dumps(sim, indent=4))
-    return folder
-
-
-def run(build, configs, name):
-    """One simulation. The log grows steadily, so a log that stops means a stall."""
-    folder = build / f"sim-{name}"
-    folder.mkdir(exist_ok=True)
-    log, stats = folder / "run.log", folder / "stats.json"
-    command = [str(build / "sim/npusim"), "--seed", "1", "--stats-file", str(stats),
-               "--workload-config", str(configs / "workload.json"),
-               "--hardware-config", str(configs / "hardware.json"),
-               "--simulation-config", str(configs / f"{name}.json"),
-               "--mapping-config", str(CONFIG / "mapping_config/default_mapping.spec")]
-    for _ in range(TRIES):
-        stats.unlink(missing_ok=True)
-        with open(log, "wb") as f:
-            process = subprocess.Popen(command, cwd=folder, stdout=f, stderr=f)
-            size, changed = 0, time.monotonic()
-            while process.poll() is None:
-                time.sleep(0.5)
-                if log.stat().st_size != size:
-                    size, changed = log.stat().st_size, time.monotonic()
-                elif time.monotonic() - changed > STALL_S:
-                    process.kill()
-                    process.wait()
-                    print(f"{name}: no progress for {STALL_S} s, starting again")
-                    break
-            else:
-                break
-    # The simulator returns 0 even when it gives up, so look for its last message.
-    if not stats.exists() or b"All requests finished" not in log.read_bytes():
-        raise SystemExit(f"{name}: the simulation did not finish; see {log}")
-    log.unlink()                                    # hundreds of megabytes
-    (folder / "events.json").unlink(missing_ok=True)
-    return json.loads(stats.read_text())
+    hardware["memory"]["rom_bitwidth"] = ROM_BITS
+    waits = {}
+    for place in PLACES:
+        simulation = json.loads((CONFIG / "simulation_config/default_spec.json").read_text())
+        simulation["noc"]["one_token_decode"] = True
+        simulation["memory"].update(weights_in_rom=place == "ROM", beha_dram_tail=True)
+        waits[place] = engine.start(w, hardware, simulation)
+    print("\nC++ simulator, and Python with the same rules")
+    print(f"{'':<36}{'C++':>12}{'Python':>12}")
+    for place in PLACES:
+        e = waits[place]()
+        p = chip.run(w, make_chip(place, w), chip.ENGINE).passes
+        ends = engine_token_ends(e)
+        half = (len(ends) - 1) // 2
+        steps = [b - a for a, b in zip(ends, ends[1:])]
+        for label, a, b in (("prompt, ms", ends[0], p[0].time_ns),
+                            ("generated token, ms", statistics.median(steps[half:]),
+                             settled(p)["time_ns"])):
+            print(f"  weights in {place + ', ' + label:<23}{a / 1e6:>12.4g}{b / 1e6:>12.4g}")
 
 
-def subtract(a, b):
-    return {k: a[k] - b[k] for k in a}
-
-
-def phases(stats):
-    """(prompt, one generated token once settled) from one run's counters.
-
-    The first tokens are slow with weights in DRAM, because the simulator writes
-    leftovers of the prompt back to DRAM. The median of the later tokens avoids that.
-    """
-    marks = stats["token_starts"] + [stats["total"]]
-    tokens = [subtract(b, a) for a, b in zip(marks, marks[1:])]
-    late = tokens[int(len(tokens) * (1 - SETTLED)):]
-    return marks[0], {k: statistics.median(t[k] for t in late) for k in late[0]}
-
-
-def energy(phase, node):
-    """(DRAM J, arithmetic J). Both designs pay the same for each multiplication."""
-    dram = 8 * (phase["dram_read_bytes"] + phase["dram_write_bytes"]) * m.HBM_J_PER_BIT
-    return dram, phase["matmul_macs"] * m.weight_energy(node)
+def engine_token_ends(result):
+    """Times at which the prompt and each generated token finished, from the first
+    computation on. Core 0 starts each token when the one before has finished."""
+    t = result.trace
+    computing = t[(t["core"] == 0) & (t["compute_ns"] > 0)]
+    starts = [computing["start_ns"][computing["token"] == k].min()
+              for k in range(computing["token"].max() + 1)]
+    return [x - starts[0] for x in starts[1:] + [result.time_ns]]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--prompt", type=int, default=1024, help="prompt tokens (up to 1024 fits)")
+    p.add_argument("--prompt", type=int, default=1024, help="prompt tokens")
     p.add_argument("--output", type=int, default=20, help="generated tokens")
-    p.add_argument("--rom-bits", type=int, default=16384,
-                   help="ROM bits read per cycle per core; 0 means no limit. The "
-                        "default keeps the vector unit busy")
+    p.add_argument("--batch", type=int, default=1, help="requests served together")
+    p.add_argument("--dram", type=float, default=HBM_TB_S,
+                   help="DRAM speed in TB/s, divided evenly over the cores "
+                        "(default: as much as an H100 GPU has)")
     p.add_argument("--node", type=int, default=28, choices=m.NODES,
-                   help="process used for the arithmetic energy, nm")
-    p.add_argument("--build", type=Path, default=HERE / "build")
+                   help="process for the arithmetic energy, nm")
+    p.add_argument("--engine", action="store_true", help="also run the C++ simulator")
+    p.add_argument("--out", type=Path, default=HERE / "build")
     a = p.parse_args()
     if a.output < 2:
         p.error("--output must be at least 2")
-    build = a.build.resolve()
-    if not (build / "sim/npusim").exists():
-        raise SystemExit("The simulator is not built: run 'make deps-sim' and 'make sim'")
+    a.out.mkdir(parents=True, exist_ok=True)
 
-    configs = write_configs(build, a.prompt, a.output, a.rom_bits)
-    names = ("dram", "rom")
-    with ThreadPoolExecutor(len(names)) as pool:
-        stats = dict(zip(names, pool.map(lambda n: run(build, configs, n), names)))
+    w = chip.workload(a.prompt, a.output, a.batch)
+    results = {place: chip.run(w, make_chip(place, w, a.dram)) for place in PLACES}
+    print(f"DRAM at {a.dram:g} TB/s, divided over the cores. ", end="")
+    table(results, w, a.node)
+    print("\nCompare the columns, not the times with those of a real GPU: with one batch, "
+          "only one\nof the 16 groups of cores works at a time."
+          "\nNot included: energy of attention, SRAM, the on-chip network and leakage, and "
+          "any\ndifference in clock speed between processes.")
+    if a.engine:
+        check_engine(w, results)
 
-    expected = model_weights() * (a.prompt + a.output)
-    for name in names:
-        if stats[name]["total"]["matmul_macs"] != expected:
-            raise SystemExit(f"{name}: {stats[name]['total']['matmul_macs']} "
-                             f"multiplications, expected {expected}")
-
-    result = {n: dict(zip(("prompt", "token"), phases(stats[n]))) for n in names}
-    print(f"{model_weights() / 1e9:.1f} billion weights, 64 cores, "
-          f"{a.prompt} prompt tokens, {a.output} generated, one request")
-    print(f"\n{'':<34}{'weights in DRAM':>16}{'weights in ROM':>16}")
-    for phase, title in (("prompt", "Prompt"), ("token", "Each generated token, settled")):
-        d, r = result["dram"][phase], result["rom"][phase]
-        ed, er = energy(d, a.node), energy(r, a.node)
-        print(title)
-        for label, x, y in (
-                ("time, ms", d["time_ns"] / 1e6, r["time_ns"] / 1e6),
-                ("weights read from DRAM, GB", d["weight_dram_read_bytes"] / 1e9,
-                 r["weight_dram_read_bytes"] / 1e9),
-                ("other DRAM traffic, GB",
-                 *((q["dram_read_bytes"] - q["weight_dram_read_bytes"]
-                    + q["dram_write_bytes"]) / 1e9 for q in (d, r))),
-                ("DRAM energy, mJ", ed[0] * 1e3, er[0] * 1e3),
-                (f"arithmetic energy, mJ ({a.node} nm)", ed[1] * 1e3, er[1] * 1e3)):
-            print(f"  {label:<32}{x:>16.3g}{y:>16.3g}")
-    print("\nOne request at a time is the best case for ROM: a chip that serves many "
-          "requests\ntogether reads its weights from DRAM once for all of them.\n"
-          "Not included: energy of SRAM, the on-chip network and leakage, and any "
-          "difference\nin clock speed between processes.")
-    out = build / "simulate.json"
-    out.write_text(json.dumps({"prompt_tokens": a.prompt, "output_tokens": a.output,
-                               "rom_bits": a.rom_bits, "runs": stats}, indent=2))
-    print(f"Raw counters: {out}")
+    data = sweep(a.prompt)
+    (a.out / "simulate.json").write_text(json.dumps(
+        {"bandwidth_tb_s": BANDWIDTHS, "batch": BATCHES, "sweeps": data}, indent=2))
+    draw(data, a.prompt, a.out / "simulate.png")
+    print(f"\nSweeps: {a.out / 'simulate.png'} and simulate.json")
 
 
 if __name__ == "__main__":

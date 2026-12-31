@@ -8,6 +8,8 @@ PYTHON ?= python3
 SUDO   ?= $(shell [ "$$(id -u)" = 0 ] || echo sudo)
 JOBS   ?= $(shell nproc)
 B      := build
+ENGINE ?= /tmp/engine.so
+export ENGINE
 ROOT   := $(abspath ..)
 
 APT_PAPER := python3 python3-numpy python3-matplotlib latexmk lmodern texlive-latex-base \
@@ -16,7 +18,8 @@ APT_PAPER := python3 python3-numpy python3-matplotlib latexmk lmodern texlive-la
 APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 
 .PHONY: all help deps deps-sim paper run estimates latency map defects energy \
-        topography check test sim sim-test compare clean
+        topography check test sim sim-test engine compare \
+        compare-engine clean
 .DELETE_ON_ERROR:
 
 all: run test check paper
@@ -26,13 +29,16 @@ help:
 	@echo "make deps       install packages for the paper and scripts"
 	@echo "make paper      build $(B)/slab_city.pdf"
 	@echo "make run        run every script: estimates, latency, map, defects,"
-	@echo "                energy, topography (each is also a target)"
+	@echo "                energy, topography, compare (each is also a target)"
 	@echo "make test       run the tests"
 	@echo "make check      compare the paper's numbers with the model"
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
-	@echo "make sim        build the simulator, $(B)/sim/npusim"
-	@echo "make sim-test   run one short simulation (about 90 seconds)"
-	@echo "make compare    simulate weights in DRAM against weights in ROM (about a minute)"
+	@echo "make compare    weights in DRAM against weights in ROM, in the Python model"
+	@echo "make engine     build the C++ simulator as a library for Python, $(ENGINE)"
+	@echo "make compare-engine"
+	@echo "                the same, and check the Python model against the C++ simulator"
+	@echo "make sim        build the original command-line program, $(B)/sim/npusim"
+	@echo "make sim-test   run its 4B example (about 90 seconds)"
 	@echo "make clean      delete $(B)/"
 
 deps:
@@ -58,7 +64,7 @@ $(B)/slab_city.pdf: slab_city.tex | $(B)
 	@echo "built $@"
 
 # --- scripts --------------------------------------------------------------------
-run: estimates latency map defects energy topography
+run: estimates latency map defects energy topography compare
 
 estimates:
 	$(PYTHON) estimates.py
@@ -106,10 +112,20 @@ $(SHIM)/ready: Makefile | $(B)
 	echo 'typedef int uses_system_sqlite3;' > $(SHIM)/sqlite3/sqlite3.c
 	touch $@
 
-sim: $(SHIM)/ready
-	SYSTEMC_HOME=$(SHIM) cmake -S $(ROOT) -B $(B)/sim -DCMAKE_BUILD_TYPE=Release \
+CONFIGURE = SYSTEMC_HOME=$(SHIM) cmake -S $(ROOT) -B $(B)/sim -DCMAKE_BUILD_TYPE=Release \
 	    -DFETCHCONTENT_SOURCE_DIR_SQLITE3=$(SHIM)/sqlite3 \
 	    -DCMAKE_CXX_STANDARD_LIBRARIES=-lsqlite3
+
+# Copied under a temporary name and then moved, so that a running Python keeps the
+# library it has loaded.
+engine: $(SHIM)/ready
+	$(CONFIGURE)
+	cmake --build $(B)/sim --target engine -- -j$(JOBS)
+	cp $(B)/sim/libengine.so $(ENGINE).new
+	mv $(ENGINE).new $(ENGINE)
+
+sim: $(SHIM)/ready
+	$(CONFIGURE)
 	cmake --build $(B)/sim --target npusim -- -j$(JOBS)
 
 # The simulator opens ../DRAMSys and ../font, so it runs one level inside build/.
@@ -127,8 +143,11 @@ sim-test: sim
 	  && echo "simulation finished; log in $(B)/sim-run/run.log" \
 	  || { tail -20 $(B)/sim-run/run.log; exit 1; }
 
-compare: sim
+compare: | $(B)
 	$(PYTHON) simulate.py
+
+compare-engine: engine
+	$(PYTHON) simulate.py --engine
 
 clean:
 	rm -rf $(B) __pycache__
