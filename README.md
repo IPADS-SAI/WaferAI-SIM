@@ -22,6 +22,34 @@
 
 ---
 
+## 🏙️ Slab City
+
+**This fork adds [Slab City](slabcity/)**: a study of a stationary slab of silicon that keeps growing, with AI model weights printed into read-only memory (ROM) beside the multipliers. The weights never move, so the energy normally spent fetching them from memory is saved.
+
+Paper: *Slab City: A Topography-Aware, Monolithic Substrate for Weight-Stationary AI and Immutable Data* ([Research Square](https://doi.org/10.21203/rs.3.rs-12243725/v1), [ai.viXra](https://ai.vixra.org/abs/2612.0075))
+
+Everything runs directly on Ubuntu or Debian, without Docker:
+
+```bash
+cd slabcity
+make deps && make                          # models, tests, and the paper (PDF)
+make deps-sim && make sim && make compare  # simulator: weights in DRAM against ROM
+```
+
+`make compare` runs WaferAI-SIM twice on the same 2.9-billion-weight model and 64-core chip, serving one request:
+
+| | Weights in DRAM | Weights in ROM |
+| --- | ---: | ---: |
+| Time per generated token | 3.16 ms | 0.87 ms |
+| DRAM energy per generated token | 69 mJ | 0 |
+| Time to read a 1,024-token prompt | 197 ms | 194 ms |
+
+These are simulated figures, and one request at a time is the best case for ROM. [slabcity/README.md](slabcity/README.md) explains the limits, the other scripts, and what was changed in the simulator.
+
+The rest of this page describes WaferAI-SIM, the simulator by IPADS-SAI that this fork builds on.
+
+---
+
 ## 💡 About
 
 **WaferAI-SIM** is a lightweight, large-scale, and multi-level simulation framework designed for multi-core Neural Processing Units (NPUs). It provides powerful system-level analysis capabilities for large-scale models, such as Large Language Models (LLMs). 🛠️
@@ -57,9 +85,22 @@
 
 ## 🛠️ Installation
 
-We provide a Docker-based environment to ensure a consistent build and runtime environment. 🐳
+### Ubuntu or Debian, without Docker
 
-### 1. Build Image
+```bash
+cd slabcity
+make deps-sim   # installs apt packages (asks for sudo)
+make sim        # builds slabcity/build/sim/npusim
+make sim-test   # runs one short simulation
+```
+
+This needs CMake 3.24 or later: Ubuntu 24.04 (tested) or Debian 12 and later (not tested).
+
+### Docker
+
+The original project provides a Docker-based environment. 🐳
+
+#### 1. Build Image
 
 The building process takes approximately **3 minutes**.
 
@@ -67,7 +108,7 @@ The building process takes approximately **3 minutes**.
 docker build -t waferai-sim:latest .
 ```
 
-### 2. Run Container
+#### 2. Run Container
 
 Launch the interactive container:
 
@@ -75,7 +116,7 @@ Launch the interactive container:
 docker run -it waferai-sim:latest
 ```
 
-### 3. Execution
+#### 3. Execution
 
 After entering the container, you can find the executable file `npusim` in the current directory.
 
@@ -124,14 +165,14 @@ You can run the script directly and refer to the parameters defined within. The 
 
 ## 🚀 Quick Start
 
-Run a simulation using the pre-defined LLM test configs:
+Run a simulation using the pre-defined LLM test configs, from a folder directly inside the repository such as `build/`:
 
 ```bash
 ./npusim \
-    --workload-config ../llm/test/workload_config/gpu/pd_serving.json \
+    --workload-config ../llm/test/workload_config/paper/fig8/4B.json \
     --simulation-config ../llm/test/simulation_config/default_spec.json \
-    --hardware-config ../llm/test/hardware_config/core_4x4.json \
-    --mapping-config ../llm/test/mapping_config/default_mapping.txt
+    --hardware-config ../llm/test/hardware_config/default/8x8.json \
+    --mapping-config ../llm/test/mapping_config/default_mapping.spec
 ```
 
 ---
