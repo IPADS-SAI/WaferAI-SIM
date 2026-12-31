@@ -7,17 +7,17 @@
 // 以下为数据包相关
 class Msg {
 public:
-    bool is_end_;          // 是否为最后一个包
-    MSG_TYPE msg_type_;    // 消息类型
-    int seq_id_;           // 包序号
-    int des_;              // 目标id
-    int offset_;           // 目标地址偏移
-    int tag_id_;           // send & recv对应的tag编号
-    int source_;           // 发送此msg的core id
-    int length_;           // 真实数据的长度，避免end包覆盖
-    bool refill_;          // 在end包中表示是否需要refill
-    bool config_end_;      // 是否为一个原语config的最后一个包
-    int roofline_packets_; // 视作发送X个数据包，加快模拟速度
+    bool is_end_ = false;  // 是否为最后一个包
+    MSG_TYPE msg_type_ = CONFIG; // 消息类型
+    int seq_id_ = 0;       // 包序号
+    int des_ = 0;          // 目标id
+    int offset_ = 0;       // 目标地址偏移
+    int tag_id_ = 0;       // send & recv对应的tag编号
+    int source_ = 0;       // 发送此msg的core id
+    int length_ = 0;       // 真实数据的长度，避免end包覆盖
+    bool refill_ = false;  // 在end包中表示是否需要refill
+    bool config_end_ = false; // 是否为一个原语config的最后一个包
+    int roofline_packets_ = 1; // 视作发送X个数据包，加快模拟速度
     sc_bv<128> data_;
 
     Msg(bool e, MSG_TYPE m, int seq, int des, int offset, int tag, int length,
