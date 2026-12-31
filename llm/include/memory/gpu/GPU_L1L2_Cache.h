@@ -243,6 +243,8 @@ private:
 
     // Add a method to log cache access
     void logCacheAccess(bool isHit, string RW, uint64_t address) {
+        if (!SPEC_WRITE_FILES)
+            return;
         std::string logFileName =
             "gpu_cache/L1Cache_cid_" + std::to_string(cacheId) + ".log";
 
@@ -307,9 +309,10 @@ public:
           cpu_socket("cpu_socket") {
         std::string logFileName =
             "gpu_cache/L1Cache_cid_" + std::to_string(id) + ".log";
-        logFile.open(logFileName, std::ios::app);
+        if (SPEC_WRITE_FILES)
+            logFile.open(logFileName, std::ios::app);
 
-        if (!logFile.is_open()) {
+        if (SPEC_WRITE_FILES && !logFile.is_open()) {
             SC_REPORT_ERROR(
                 "L1Cache", ("Failed to open log file: " + logFileName).c_str());
         }
@@ -1410,6 +1413,8 @@ public:
     std::ofstream logFile;
 
     void logCacheAccess(bool isHit, string RW, uint64_t address) {
+        if (!SPEC_WRITE_FILES)
+            return;
         std::string logFileName =
             "gpu_cache/L2Cache_cid_" + std::to_string(0) + ".log";
 
@@ -1438,9 +1443,10 @@ public:
           payloadEventQueue_L2L1WB(this, &L2Cache::peqCallback_L2L1WB) {
         std::string logFileName =
             "gpu_cache/L2Cache_cid_" + std::to_string(0) + ".log";
-        logFile.open(logFileName, std::ios::app);
+        if (SPEC_WRITE_FILES)
+            logFile.open(logFileName, std::ios::app);
 
-        if (!logFile.is_open()) {
+        if (SPEC_WRITE_FILES && !logFile.is_open()) {
             SC_REPORT_ERROR(
                 "L2Cache", ("Failed to open log file: " + logFileName).c_str());
         }
