@@ -29,6 +29,7 @@ struct LogConfig {
     static inline int align_width = 150; // 左右分界宽度
     static inline int prefix_width = 40; // 前缀宽度
     static inline bool CONFIG_LOG_COLORED = true;
+    static inline std::string last_error; // text of the last LOG_ERROR
 };
 
 // ------------------------------------------------------------
@@ -76,6 +77,7 @@ public:
         std::cout << final.str() << std::endl;
 
         if (level == LogLevel::LOG_ERROR) {
+            LogConfig::last_error = ss.str();
             correct_exit = false;
             sc_stop();
         }
@@ -86,17 +88,17 @@ public:
         return *this;
     }
 
+    static bool shouldPrint(LogLevel lvl) {
+        return static_cast<int>(lvl) >=
+               static_cast<int>(LogConfig::CONFIG_LOG_LEVEL);
+    }
+
 private:
     std::ostringstream ss;
     LogLevel level;
     std::string module;
     std::string file;
     int line;
-
-    bool shouldPrint(LogLevel lvl) {
-        return static_cast<int>(lvl) >=
-               static_cast<int>(LogConfig::CONFIG_LOG_LEVEL);
-    }
 
     const char *levelToString(LogLevel lvl) {
         switch (lvl) {
@@ -132,9 +134,13 @@ private:
 // ------------------------------------------------------------
 // 宏接口
 // ------------------------------------------------------------
-#define LOG_DEBUG(MODULE)                                                      \
-    Logger(LogLevel::LOG_DEBUG, #MODULE, __FILE__, __LINE__)
-#define LOG_INFO(MODULE) Logger(LogLevel::LOG_INFO, #MODULE, __FILE__, __LINE__)
-#define LOG_WARN(MODULE) Logger(LogLevel::LOG_WARN, #MODULE, __FILE__, __LINE__)
+// Messages below the log level are skipped before their text is put together.
+#define LOG_AT(LEVEL, MODULE)                                                  \
+    if (!Logger::shouldPrint(LogLevel::LEVEL)) {                               \
+    } else                                                                     \
+        Logger(LogLevel::LEVEL, #MODULE, __FILE__, __LINE__)
+#define LOG_DEBUG(MODULE) LOG_AT(LOG_DEBUG, MODULE)
+#define LOG_INFO(MODULE) LOG_AT(LOG_INFO, MODULE)
+#define LOG_WARN(MODULE) LOG_AT(LOG_WARN, MODULE)
 #define LOG_ERROR(MODULE)                                                      \
     Logger(LogLevel::LOG_ERROR, #MODULE, __FILE__, __LINE__)
