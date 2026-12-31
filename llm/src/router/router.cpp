@@ -114,8 +114,6 @@ void RouterUnit::router_execute() {
             if (data_sent_i[i].read()) {
                 // move the data into the buffer
                 sc_bv<256> temp = channel_i[i].read();
-                Msg tt = DeserializeMsg(temp);
-
                 buffer_i[i].emplace(temp);
 
                 // need trigger again
@@ -129,8 +127,6 @@ void RouterUnit::router_execute() {
             if (ctrl_sent_i[i].read()) {
                 // move the control data into the ctrl buffer
                 sc_bv<256> temp = ctrl_channel_i[i].read();
-                Msg tt = DeserializeMsg(temp);
-
                 ctrl_buffer_i[i].emplace(temp);
 
                 // need trigger again
@@ -145,8 +141,6 @@ void RouterUnit::router_execute() {
             if (host_data_sent_i->read()) {
                 // move the data into the buffer
                 sc_bv<256> temp = host_channel_i->read();
-
-                Msg tt = DeserializeMsg(temp);
 
                 host_buffer_i->emplace(temp);
 
@@ -172,8 +166,6 @@ void RouterUnit::router_execute() {
             sc_bv<256> temp = buffer_o[i].front();
             buffer_o[i].pop();
 
-            Msg tt = DeserializeMsg(temp);
-
             channel_o[i].write(temp);
             data_sent_o[i].write(true);
 
@@ -196,8 +188,6 @@ void RouterUnit::router_execute() {
 
             sc_bv<256> temp = ctrl_buffer_o[i].front();
             ctrl_buffer_o[i].pop();
-
-            Msg tt = DeserializeMsg(temp);
 
             ctrl_channel_o[i].write(temp);
             ctrl_sent_o[i].write(true);
@@ -252,8 +242,6 @@ void RouterUnit::router_execute() {
 
                 buffer_o[CENTER].pop();
 
-                Msg tt = DeserializeMsg(temp);
-
                 channel_o[CENTER].write(temp);
                 data_sent_o[CENTER].write(true);
             }
@@ -273,8 +261,6 @@ void RouterUnit::router_execute() {
                 sc_bv<256> temp = ctrl_buffer_o[CENTER].front();
 
                 ctrl_buffer_o[CENTER].pop();
-
-                Msg tt = DeserializeMsg(temp);
 
                 ctrl_channel_o[CENTER].write(temp);
                 ctrl_sent_o[CENTER].write(true);
