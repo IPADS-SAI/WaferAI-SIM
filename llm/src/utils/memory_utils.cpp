@@ -5,6 +5,7 @@
 #include "macros/macros.h"
 #include "memory/gpu/GPU_L1L2_Cache.h"
 #include "utils/print_utils.h"
+#include "utils/slab_utils.h"
 #include "utils/system_utils.h"
 
 
@@ -53,6 +54,9 @@ void sram_first_write_generic(TaskCoreContext &context, int data_size_in_byte,
                               bool use_manager,
                               SramPosLocator *sram_pos_locator,
                               bool dummy_alloc, bool add_dram_addr) {
+
+    if (!dummy_alloc)
+        g_slab_stats.dram_read += data_size_in_byte;
 
     int sram_bitw = GetCoreHWConfig(context.cid)->sram_bitwidth;
 
@@ -455,6 +459,7 @@ void sram_first_write_generic(TaskCoreContext &context, int data_size_in_byte,
 
 void sram_spill_back_generic(TaskCoreContext &context, int data_size_in_byte,
                              u_int64_t global_addr, u_int64_t &dram_time) {
+    g_slab_stats.dram_write += data_size_in_byte;
     int sram_bitw = GetCoreHWConfig(context.cid)->sram_bitwidth;
     // assert(false);
     int dma_read_count = data_size_in_byte * 8 / (int)(sram_bitw * SRAM_BANKS);

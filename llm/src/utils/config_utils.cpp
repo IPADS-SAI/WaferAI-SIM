@@ -79,6 +79,9 @@ void ParseHardwareConfig(json j) {
 
         if (conf_memory.contains("beha_dram_util"))
             HW_BEHA_DRAM_UTIL = conf_memory["beha_dram_util"];
+
+        if (conf_memory.contains("rom_bitwidth"))
+            HW_ROM_BITWIDTH = conf_memory["rom_bitwidth"];
     }
 
     if (j.contains("gpu")) {
@@ -161,6 +164,8 @@ void ParseSimulationConfig(json j) {
             SPEC_KVCACHE_SPILL = conf_memory["kvcache_spill"];
         if (conf_memory.contains("use_dramsys"))
             SPEC_USE_DRAMSYS = conf_memory["use_dramsys"];
+        if (conf_memory.contains("weights_in_rom"))
+            SPEC_WEIGHTS_IN_ROM = conf_memory["weights_in_rom"];
     }
 
     if (j.contains("noc")) {
@@ -173,6 +178,11 @@ void ParseSimulationConfig(json j) {
             SPEC_FAST_WARMUP = conf_noc["fast_warmup"];
         if (conf_noc.contains("send_recv_parallel"))
             SPEC_SEND_RECV_PARALLEL = conf_noc["send_recv_parallel"];
+        if (conf_noc.contains("one_token_decode"))
+            SPEC_ONE_TOKEN_DECODE = conf_noc["one_token_decode"];
+        if (SPEC_ONE_TOKEN_DECODE && SPEC_SEND_RECV_PARALLEL)
+            LOG_WARN(CONFIG) << "one_token_decode does not change the size of "
+                                "messages sent with send_recv_parallel";
     }
 
     if (j.contains("gpu")) {
