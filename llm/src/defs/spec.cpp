@@ -19,6 +19,8 @@ bool SPEC_USE_DRAMSYS = true;
 bool SPEC_FAST_WARMUP = true;
 bool SPEC_ROUTER_PIPE = false;
 bool SPEC_SEND_RECV_PARALLEL = false;
+bool SPEC_ONE_TOKEN_DECODE = false;
+bool SPEC_WEIGHTS_IN_ROM = false;
 
 int HW_CORE_CREDIT = 5;
 int HW_PD_RATIO = 4;
@@ -27,6 +29,7 @@ int HW_SRAM_SIZE = 8388608;
 int HW_NOC_PAYLOAD_PER_CYCLE = 1;
 float HW_COMP_UTIL = 0.7;
 float HW_BEHA_DRAM_UTIL = 0.7;
+int HW_ROM_BITWIDTH = 0;
 
 bool GPU_USE_INNER_MM = true;
 int GPU_DRAM_BANDWIDTH = 512;
