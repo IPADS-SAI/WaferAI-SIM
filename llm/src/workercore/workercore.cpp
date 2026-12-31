@@ -472,7 +472,7 @@ status = 1 2 都只出现一次
 
 bool WorkerCoreExecutor::atomic_helper_lock(sc_time try_time, int status,
                                             bool force) {
-    bool res;
+    bool res = false;
 
     if (try_time < present_time)
         res = false;

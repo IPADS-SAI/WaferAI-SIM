@@ -32,11 +32,13 @@ void WorkerCoreExecutor::send_logic() {
 
         prim->data_packet_id = 0;
         bool job_done = false; // 结束内圈循环的标志
+        const int max_packet =
+            CeilingDivision(prim->max_packet, core_context->decodeShrink());
 
         LOG_INFO(PRIM) << "Core " << cid << " start send primitive "
                        << GetEnumSendType(prim->type);
         LOG_DEBUG(PRIM) << "destination " << prim->des_id << ", tag "
-                        << prim->tag_id << ", max packet " << prim->max_packet;
+                        << prim->tag_id << ", max packet " << max_packet;
 
         while (true) {
             bool need_long_wait = false;
@@ -52,12 +54,12 @@ void WorkerCoreExecutor::send_logic() {
                     prim->data_packet_id++;
 
                     bool is_end_packet =
-                        prim->data_packet_id == prim->max_packet;
+                        prim->data_packet_id == max_packet;
                     int length = is_end_packet ? prim->end_length : M_D_DATA;
 
                     if (SPEC_USE_BEHA_NOC) {
                         is_end_packet = true;
-                        roofline_packets = prim->max_packet;
+                        roofline_packets = max_packet;
                     }
 
                     int delay = 0;
@@ -83,7 +85,7 @@ void WorkerCoreExecutor::send_logic() {
                     if (is_end_packet) {
                         LOG_DEBUG(NETWORK)
                             << "Core " << cid << " -> DATA -> " << prim->des_id;
-                        LOG_DEBUG(NETWORK) << "max_packet " << prim->max_packet;
+                        LOG_DEBUG(NETWORK) << "max_packet " << max_packet;
 
                         job_done = true;
                     }
