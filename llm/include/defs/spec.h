@@ -23,6 +23,8 @@ extern bool SPEC_USE_DRAMSYS;         // 是否使用DRAMSys
 extern bool SPEC_FAST_WARMUP;         // 是否跳过初始数据发送
 extern bool SPEC_ROUTER_PIPE;         // 是否开启路由并行
 extern bool SPEC_SEND_RECV_PARALLEL;  // 发送与接收原语是否同时进行
+extern bool SPEC_ONE_TOKEN_DECODE;    // 自动PD的解码阶段中，核间只传输一个token的数据
+extern bool SPEC_WEIGHTS_IN_ROM;      // 权重固化在计算单元旁的ROM中，不经过DRAM与SRAM
 
 // hardware config中包含的参数
 extern int HW_CORE_CREDIT; //  在PD模式中，单核每一拍可安排的任务量
@@ -32,6 +34,7 @@ extern int HW_SRAM_SIZE;             // SRAM的大小
 extern int HW_NOC_PAYLOAD_PER_CYCLE; // 在1cycle内，NoC单信道可传输的数据包数量
 extern float HW_COMP_UTIL;
 extern float HW_BEHA_DRAM_UTIL;
+extern int HW_ROM_BITWIDTH; // 单核每一拍可从ROM读取的位数，0表示与计算阵列匹配
 
 // gpu相关参数
 extern bool GPU_USE_INNER_MM;
