@@ -57,8 +57,8 @@ public:
     unsigned int defaultDataLength;
     int cid;
     bool prim_refill;    // 是否通过原语重填的方式实现循环
-    int loop_cnt;        // 如果开启prim_refill，表明现在是第几个循环
-    int send_global_mem; // [yicheng] todo
+    int loop_cnt = 0;    // 如果开启prim_refill，表明现在是第几个循环
+    int send_global_mem = 0; // [yicheng] todo
 
     /* ------------------PRIM----------------------- */
     sc_signal<bool> prim_block; // 用于指示当前运行的原语是否正在执行
@@ -97,7 +97,7 @@ public:
 
     /* ----------------SendHelper------------------- */
     sc_time present_time = sc_time(0, SC_NS);
-    int send_helper_write; // 用于指示send
+    int send_helper_write = 0; // 用于指示send
                            // helper是要向data_sent_o写入true还是false
 
     // 向router传递：是否可以向core传递信息（数据信道）
