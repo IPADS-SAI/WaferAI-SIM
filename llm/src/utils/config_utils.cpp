@@ -164,6 +164,8 @@ void ParseSimulationConfig(json j) {
             SPEC_KVCACHE_SPILL = conf_memory["kvcache_spill"];
         if (conf_memory.contains("use_dramsys"))
             SPEC_USE_DRAMSYS = conf_memory["use_dramsys"];
+        if (conf_memory.contains("beha_dram_tail"))
+            SPEC_BEHA_DRAM_TAIL = conf_memory["beha_dram_tail"];
         if (conf_memory.contains("weights_in_rom"))
             SPEC_WEIGHTS_IN_ROM = conf_memory["weights_in_rom"];
     }

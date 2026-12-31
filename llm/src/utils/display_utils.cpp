@@ -125,7 +125,7 @@ void visualize_data_flow(sf::RenderTexture &renderTexture,
                          const set<int> source_ids) {
     // 加载字体
     sf::Font font;
-    if (!font.loadFromFile(SPEC_TTF_FILE)) {
+    if (!font.loadFromFile(FromRoot(SPEC_TTF_FILE))) {
         cerr << "无法加载字体！" << endl;
         exit(1);
     }
@@ -356,6 +356,8 @@ void visualize_data_flow(sf::RenderTexture &renderTexture,
 
 
 void plot_dataflow(string filename) {
+    if (!SPEC_WRITE_FILES)
+        return;
     // sf::Context::Settings settings;
     // settings.attributeFlags = sf::Context::ATTRIBUTE_DEFAULT |
     // sf::Context::ATTRIBUTE_NON_CLIENT; sf::Context context(settings);
@@ -393,6 +395,8 @@ void plot_dataflow(string filename) {
 
 void plot_dataflow(unordered_map<int, Display::Core> cores,
                    set<int> source_ids) {
+    if (!SPEC_WRITE_FILES)
+        return;
     // sf::Context::Settings settings;
     // settings.attributeFlags = sf::Context::ATTRIBUTE_DEFAULT |
     // sf::Context::ATTRIBUTE_NON_CLIENT; sf::Context context(settings); 创建
@@ -698,6 +702,8 @@ void visualize_data_flow(cairo_surface_t *surface,
 }
 
 void plot_dataflow(string filename) {
+    if (!SPEC_WRITE_FILES)
+        return;
     // 解析配置文件
     string workload_config = filename; // 替换为你的 JSON 配置文件路径
     json config = parse_config(workload_config);
@@ -736,6 +742,8 @@ void plot_dataflow(string filename) {
 
 void plot_dataflow(unordered_map<int, Display::Core> cores,
                    set<int> source_ids) {
+    if (!SPEC_WRITE_FILES)
+        return;
     // 创建 Cairo 渲染表面
     int width = 800 * 2;
     int height = 600 * 2;

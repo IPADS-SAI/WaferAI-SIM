@@ -197,13 +197,13 @@ const char *GetCoreColor(int core_id) {
 
 void InitializeMemorySpec() {
     modifyNbrOfDevices(
-        "../DRAMSys/configs/memspec/JEDEC_4Gb_DDR4-1866_8bit_A.json",
-        "../DRAMSys/configs/memspec/JEDEC_4Gb_DDR4-1866_8bit_DF.json",
+        FromRoot("../DRAMSys/configs/memspec/JEDEC_4Gb_DDR4-1866_8bit_A.json"),
+        FromRoot("../DRAMSys/configs/memspec/JEDEC_4Gb_DDR4-1866_8bit_DF.json"),
         HW_DRAM_DEFAULT_BITWIDTH);
     int bytecount_df = static_cast<int>(log2(HW_DRAM_DEFAULT_BITWIDTH));
     generateDFAddressMapping(
         bytecount_df,
-        "../DRAMSys/configs/addressmapping/am_ddr4_8x4Gbx8_df.json");
+        FromRoot("../DRAMSys/configs/addressmapping/am_ddr4_8x4Gbx8_df.json"));
 
     if (GPU_DRAM_BANDWIDTH == 512 || GPU_DRAM_BANDWIDTH == 1024 ||
         GPU_DRAM_BANDWIDTH == 256 || GPU_DRAM_BANDWIDTH == 128 ||
@@ -212,9 +212,9 @@ void InitializeMemorySpec() {
         int bytecount = static_cast<int>(log2(GPU_DRAM_BANDWIDTH)) - 1;
 
         generateGPUCacheJsonFile(numDevices,
-                                 "../DRAMSys/configs/memspec/HBM2_GPU.json");
+                                 FromRoot("../DRAMSys/configs/memspec/HBM2_GPU.json"));
         generateAddressMapping(
-            bytecount, "../DRAMSys/configs/addressmapping/am_hbm2_gpu.json");
+            bytecount, FromRoot("../DRAMSys/configs/addressmapping/am_hbm2_gpu.json"));
         GPU_DRAM_CONFIG_FILE = "../DRAMSys/configs/gpu_hbm2.json";
     } else if (!SPEC_USE_BEHA_DRAM) {
         assert(false && "gpu bandwidth must be 512 1024 256");

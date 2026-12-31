@@ -56,7 +56,7 @@ void sram_first_write_generic(TaskCoreContext &context, int data_size_in_byte,
                               bool dummy_alloc, bool add_dram_addr) {
 
     if (!dummy_alloc)
-        g_slab_stats.dram_read += data_size_in_byte;
+        CountDramRead(context.cid, data_size_in_byte);
 
     int sram_bitw = GetCoreHWConfig(context.cid)->sram_bitwidth;
 
@@ -459,7 +459,7 @@ void sram_first_write_generic(TaskCoreContext &context, int data_size_in_byte,
 
 void sram_spill_back_generic(TaskCoreContext &context, int data_size_in_byte,
                              u_int64_t global_addr, u_int64_t &dram_time) {
-    g_slab_stats.dram_write += data_size_in_byte;
+    CountDramWrite(context.cid, data_size_in_byte);
     int sram_bitw = GetCoreHWConfig(context.cid)->sram_bitwidth;
     // assert(false);
     int dma_read_count = data_size_in_byte * 8 / (int)(sram_bitw * SRAM_BANKS);
@@ -616,15 +616,26 @@ void sram_spill_back_generic(TaskCoreContext &context, int data_size_in_byte,
 
 #if USE_NB_DRAMSYS == 1
 #if USE_GLOBAL_DRAM == 0
-        nb_dcache->reconfigure(inp_global_addr +
-                                   cache_lines * cache_count * dma_read_count,
-                               1, cache_count, cache_lines, 0);
+        // Without beha_dram_tail this last piece uses the detailed DDR4 model even
+        // when beha_dram is on, which takes about 10 us each time.
+        bool beha_tail = SPEC_USE_BEHA_DRAM && SPEC_BEHA_DRAM_TAIL;
+        if (!beha_tail)
+            nb_dcache->reconfigure(
+                inp_global_addr + cache_lines * cache_count * dma_read_count, 1,
+                cache_count, cache_lines, 0);
         start_nbdram = sc_time_stamp();
 
         context.event_engine->add_event("Core " + ToHexString(context.cid),
                                         "W_Dram", "B",
                                         Trace_event_util("W_Dram"));
-        wait(*e_nbdram);
+        if (beha_tail) {
+            float need_NS = single_read_count * sram_bitw / 8 /
+                            HW_BEHA_DRAM_UTIL /
+                            (15.0 * GetCoreHWConfig(context.cid)->dram_bw / 8);
+            wait(int(need_NS), SC_NS);
+        } else {
+            wait(*e_nbdram);
+        }
         context.event_engine->add_event("Core " + ToHexString(context.cid),
                                         "W_Dram", "E",
                                         Trace_event_util("W_Dram"));
