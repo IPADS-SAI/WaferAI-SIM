@@ -187,6 +187,7 @@ public:
     void ctrl_send_helper();      // 控制信道发送辅助
 
     void worker_core_execute();
+    void tracePrim(PrimBase *p); // add the finished primitive to the trace
     void switch_prim_block();
     void poll_buffer_i(); // 每个时钟周期，将发送进core的数据包统一转移到input
                           // buffer中，实现发送和处理逻辑的解耦
