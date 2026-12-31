@@ -23,6 +23,7 @@
 #include "utils/msg_utils.h"
 #include "utils/prim_utils.h"
 #include "utils/print_utils.h"
+#include "utils/slab_utils.h"
 #include "utils/system_utils.h"
 #include "workercore/workercore.h"
 
@@ -35,8 +36,9 @@ WorkerCore::WorkerCore(const sc_module_name &n, int s_cid,
     // systolic_config = new HardwareTaskConfig();
     // other_config = new HardwareTaskConfig();
     dcache = new DCache(sc_gen_unique_name("dcache"), cid, (int)cid / GRID_X,
-                        (int)cid % GRID_X, this->event_engine, dram_config_name,
-                        "../DRAMSys/configs");
+                        (int)cid % GRID_X, this->event_engine,
+                        FromRoot(dram_config_name),
+                        FromRoot("../DRAMSys/configs"));
 
     LOG_DEBUG(SYSTEM) << "Core " << cid << " dram config path "
                       << dram_config_name;
@@ -227,6 +229,8 @@ void WorkerCoreExecutor::worker_core_execute() {
             p = prim_queue.front();
         }
 
+        TraceBegin(cid);
+
         // NOTE:
         // send原语和recv原语和其他计算原语不同，需要涉及core中信号的处理，所以需要在core这个文件内部处理相关逻辑，否则会出现依赖问题。
         // 需要等待 switch_prim_block 将 prim_block 置为 false，然后再执行
@@ -310,6 +314,9 @@ void WorkerCoreExecutor::worker_core_execute() {
                                     "E", Trace_event_util(p->name));
         }
 
+        if (g_trace_on)
+            tracePrim(p);
+
         // 将原语重新填充到队列中
         if (prim_refill) {
             bool flag = false;
@@ -330,6 +337,28 @@ void WorkerCoreExecutor::worker_core_execute() {
         prim_queue.pop_front();
         wait(CYCLE, SC_NS);
     }
+}
+
+void WorkerCoreExecutor::tracePrim(PrimBase *p) {
+    string name = p->name;
+    int peer = -1;
+    int64_t bytes = 0;
+
+    if (auto *send = dynamic_cast<Send_prim *>(p)) {
+        name = GetEnumSendType(send->type);
+        peer = send->des_id;
+        if (send->type == SEND_DATA)
+            bytes = (int64_t)CeilingDivision(send->max_packet,
+                                             core_context->decodeShrink()) *
+                    HW_NOC_PAYLOAD_PER_CYCLE * M_D_DATA / 8;
+    } else if (auto *recv = dynamic_cast<Recv_prim *>(p)) {
+        name = GetEnumRecvType(recv->type);
+    }
+
+    int token = core_context->auto_pd_
+                    ? max(0, core_context->loop_cnt - core_context->auto_pd_)
+                    : 0;
+    TraceEnd(cid, name, token, peer, bytes);
 }
 
 void WorkerCoreExecutor::switch_prim_block() {
