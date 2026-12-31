@@ -683,6 +683,32 @@ void NpuBase::writeOutputData(TaskCoreContext &context, uint64_t exu_flops,
     int vec_cycle = vec_flops / (vec->x_dims * vec->count) * CYCLE;
     cycle += max(exu_cycle, max(sfu_cycle, vec_cycle));
 
+    if (g_cost_function) {
+        vector<const char *> names;
+        vector<int64_t> values;
+        for (const auto &param : param_value) {
+            names.push_back(param.first.c_str());
+            values.push_back(param.second);
+        }
+
+        CostRequest request;
+        request.core = cid;
+        request.token =
+            prim_context->auto_pd_
+                ? max(0, prim_context->loop_cnt - prim_context->auto_pd_)
+                : 0;
+        request.name = name.c_str();
+        request.n_params = names.size();
+        request.param_names = names.data();
+        request.param_values = values.data();
+        request.exu_ops = exu_flops;
+        request.sfu_ops = sfu_flops;
+        request.vec_ops = vec_flops;
+        request.memory_ns = dram_time;
+        request.default_ns = cycle;
+        cycle = AskCost(request);
+    }
+
 #if USE_SRAM == 1
     if (dram_time > cycle) {
         // 因为dram 已经wait 过了，所以额外的 overlap_time = 0
@@ -729,6 +755,8 @@ void NpuBase::writeOutputData(TaskCoreContext &context, uint64_t exu_flops,
     }
 #endif
 #endif
+
+    TraceWork(cid, cycle, dram_time);
 }
 
 void NpuBase::printSelf() {}
