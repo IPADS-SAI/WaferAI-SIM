@@ -81,6 +81,36 @@ class Model(unittest.TestCase):
         self.assertAlmostEqual(p.time_ns, p.dram_read / 4, delta=0.02 * p.time_ns)
 
 
+class Pipeline(unittest.TestCase):
+    """Several batches in the chip, one behind the other."""
+    @classmethod
+    def setUpClass(cls):
+        cls.work = chip.workload(**{**SMALL, "layers": 4, "stages": 4, "output": 3})
+        cls.rom = chip.Chip(weights_in_rom=True)
+
+    def round_ns(self, c, flights):
+        return simulate.settled(chip.run(self.work, c, flights=flights).passes)["time_ns"]
+
+    def test_full_pipeline_gives_each_batch_its_full_speed(self):
+        self.assertAlmostEqual(self.round_ns(self.rom, 4) / self.round_ns(self.rom, 1), 1,
+                               delta=0.02)
+
+    def test_every_batch_does_all_the_work(self):
+        one, four = (chip.run(self.work, self.rom, flights=f).passes for f in (1, 4))
+        self.assertEqual([4 * p.macs for p in one], [p.macs for p in four])
+
+    def test_no_more_batches_than_stages(self):
+        with self.assertRaises(ValueError):
+            chip.run(self.work, self.rom, flights=5)
+
+    def test_cache_memory_keeps_the_cache_out_of_dram(self):
+        tiny = replace(self.rom, sram_bytes=2 << 20)
+        traffic = [sum(p.dram_read for p in chip.run(self.work, c, flights=4).passes[1:])
+                   for c in (tiny, replace(tiny, cache_bytes=8 << 20))]
+        self.assertGreater(traffic[0], 0)
+        self.assertEqual(traffic[1], 0)
+
+
 @unittest.skipUnless(Path(engine.LIBRARY).exists(), "run 'make engine' to test the C++ side")
 class Engine(unittest.TestCase):
     @classmethod

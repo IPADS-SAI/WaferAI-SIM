@@ -5,6 +5,7 @@ import numpy as np
 
 import defect_harvest as dh
 import energy_model as em
+import cache_memory as cm
 import slabmodel as m
 import topography as t
 from slab_map import CELL_CM2, District, SlabMap, history
@@ -94,6 +95,38 @@ class Energy(unittest.TestCase):
     def test_breakeven_is_consistent(self):
         t_months = em.shortest_lifetime(28, 0.2, m.gpu_energy(64))
         self.assertAlmostEqual(em.total_energy(28, t_months, 0.2), m.gpu_energy(64), places=9)
+
+
+class CacheMemory(unittest.TestCase):
+    def test_matches_the_paper(self):
+        """2.6 Mbit per token of context, and 85 mJ to read 8192 tokens from HBM."""
+        self.assertAlmostEqual(cm.cache_bits(1) / 1e6, 2.62, places=2)
+        self.assertAlmostEqual(cm.token_energy(cm.HBM, 8192)[1], 0.085, places=3)
+
+    def test_burst_trades_conversations_for_speed(self):
+        self.assertEqual(cm.conversations(1), m.LAYERS)
+        self.assertAlmostEqual(cm.cache_cm2(cm.MRAM, 4096, 4) * 4, cm.cache_cm2(cm.MRAM, 4096))
+        self.assertEqual(cm.conversations(1000), 1)
+
+    def test_only_the_gain_cell_needs_refresh(self):
+        refresh = {x.name: cm.token_energy(x, 1024)[3] for x in cm.ON_SLAB}
+        self.assertEqual([k for k, v in refresh.items() if v], ["gain cell"])
+
+    def test_refresh_power(self):
+        """Bits held, times a read and a write, for every retention period."""
+        x, bits = cm.GAIN_CELL, cm.conversations(1) * cm.cache_bits(1024)
+        watts = bits * (x.read_j + x.write_j) / x.retention_s
+        self.assertAlmostEqual(cm.token_energy(x, 1024)[3] * cm.tokens_per_s(), watts)
+
+    def test_travel_energy(self):
+        """80 layers, 18432 values of 16 bits, over 100 mm."""
+        self.assertAlmostEqual(cm.travel_energy(100),
+                               80 * 18432 * 16 * 100 * cm.WIRE_J_BIT_MM)
+
+    def test_kept_memory_makes_a_slab_last_longer(self):
+        def versions(area, memory):
+            return len(history(SlabMap(2, 2), area, memory_cm2=memory))
+        self.assertGreater(versions(50, 50), 1.5 * versions(100, 0))
 
 
 if __name__ == "__main__":

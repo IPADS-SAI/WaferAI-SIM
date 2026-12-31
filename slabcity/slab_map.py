@@ -138,13 +138,24 @@ class SlabMap:
         d = np.abs(c[:, None] - c[None]).sum(-1)
         return float(d.sum() / (len(c) * (len(c) - 1)) * CELL_MM)
 
+    def distance_mm(self, a, b):
+        """Manhattan distance between the centers of all cells of two kinds."""
+        ca, cb = (np.argwhere(self.kind == k).mean(0) for k in (a, b))
+        return float(np.abs(ca - cb).sum() * CELL_MM)
 
-def history(slab, area_cm2, models=4, months=12, rigid=False):
-    """Reprint each of several models every `months` until the slab is full."""
+
+def history(slab, area_cm2, models=4, months=12, rigid=False, memory_cm2=0.0):
+    """Reprint each of several models every `months` until the slab is full.
+
+    `area_cm2` is retired with each version. `memory_cm2` is rewritable, so each model
+    gets it once and keeps it.
+    """
     place = slab.place_rigid if rigid else slab.place_flexible
     live, rows, prints = {}, [], 0
     while True:
         slot = prints % models
+        if slot not in live and memory_cm2 and place(memory_cm2, District.SCRATCHPAD) is None:
+            return rows
         ident = place(area_cm2)
         if ident is None:
             return rows
@@ -195,6 +206,8 @@ def main():
     p.add_argument("--models", type=int, default=4, help="models kept in service")
     p.add_argument("--months", type=float, default=12, help="months between versions of a model")
     p.add_argument("--node", type=int, default=28, choices=(65, 28))
+    p.add_argument("--context", type=int, default=4096,
+                   help="tokens per conversation, for the reused cache memory (28 nm only)")
     p.add_argument("--density", type=float, default=0.1, help="defects per cm2")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", type=Path, default=Path("build"))
@@ -218,6 +231,22 @@ def main():
         print(f"{policy:<9} {last['print']:>3} districts printed, {last['print']*area/usable:4.0%} of usable "
               f"area used, full after {last['years']:.1f} years, live models {last['live_spread_mm']:.0f} mm apart")
         draw(slab, a.out / f"slab_{policy}.png", f"{policy.capitalize()} placement, when full")
+    if a.node == 28:
+        import cache_memory as cm
+        rom, burst = cm.rom_cm2(), cm.BURSTS[1]
+        memory = cm.cache_cm2(cm.MRAM, a.context, burst)
+        slab = SlabMap(a.tiles, a.tiles)
+        slab.apply_defects(Harvest(scan(slab.shape, a.density, a.seed)))
+        rows = history(slab, rom, a.models, a.months, memory_cm2=memory)
+        if rows:
+            print(f"With {memory:.0f} cm2 of MRAM kept for each model ({a.context} tokens, "
+                  f"{burst}x burst) and only the\n{rom:.0f} cm2 of ROM retired: "
+                  f"{rows[-1]['print']} versions, full after {rows[-1]['years']:.1f} years")
+            far = slab.distance_mm(District.SCRATCHPAD, District.ROM_WEIGHTS)
+            print(f"By then ROM and memory are {far:.0f} mm apart, which costs "
+                  f"{cm.travel_energy(far) * 1e3:.1f} mJ per token\n(ideal; the weights take "
+                  f"{m.WEIGHTS * m.weight_energy(a.node) * 1e3:.0f} mJ)")
+            draw(slab, a.out / "slab_reuse.png", "Memory kept, only ROM retired, when full")
     print(f"1 TB of ROM at {a.node} nm covers {m.rom_mm2(8e12, a.node)/1e6:.2f} m2, "
           f"against {usable/1e4:.2f} m2 usable on this slab")
 

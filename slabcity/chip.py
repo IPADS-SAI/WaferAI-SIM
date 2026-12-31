@@ -8,6 +8,9 @@ use engine.py for the C++ simulator, which also models congestion in the network
     r = chip.run(chip.workload(prompt=1024, output=20), chip.Chip())
     r.passes        # one Pass for the prompt, then one for each generated token
 
+With one batch, only one stage (group of cores) works at a time. `flights` sends more
+batches through the chip one behind the other, up to one for each stage.
+
 `Rules` selects how the chip behaves. ENGINE copies the C++ simulator, so that the two
 can be compared (test_chip.py). BETTER, the default, corrects three things in it:
 
@@ -58,6 +61,8 @@ class Chip:
     sram_bits: int = 4096           # width of one SRAM bank
     dram_bytes_per_ns: float = 15 * 400 / 8 * 0.7   # per core
     link_bytes: int = 320           # between cores, per cycle
+    cache_bytes: int = 0            # memory per core for the attention cache only
+    cache_bytes_per_ns: float = 4096        # its speed; the default is that of the SRAM
     weights_in_rom: bool = False
     rom_bits: int = 0               # per cycle and core; 0 keeps pace with any use
     step_ns: float = 12             # control time around each operation
@@ -262,7 +267,7 @@ class Record:
 
 @dataclass
 class Pass:
-    """The prompt (token 0) or one generated token, for the whole batch."""
+    """The prompt (token 0) or one generated token, for all requests in the chip."""
     token: int
     end_ns: float
     time_ns: float
@@ -285,6 +290,7 @@ class Core:
     def __init__(self, sim, spec):
         self.sim, self.id, self.steps = sim, spec["id"], spec["worklist"]
         self.sram = Sram(sim.chip.sram_bytes, sim.rules.managed_sram)
+        self.cache = defaultdict(int)   # label -> bytes in the separate cache memory
         self.now = 0.0
         self.layers, layer = [], 0      # layer, within this core, of each step
         for step in self.steps:
@@ -308,39 +314,46 @@ class Core:
     def program(self):
         """Generator. Yields ("recv", tag) or ("send", core, tag, bytes) to wait for the
         other side, and ends when all tokens are done."""
-        last = self.sim.tokens
-        for token in range(last + 1):
-            if self.sim.rules.managed_sram:
-                self.sram.drop_dead()
-            for n, step in enumerate(self.steps):
-                for _ in range(step["recv_cnt"]):
-                    if token or n or self.id not in self.sim.sources:
-                        yield "recv", step.get("recv_tag", self.id)
-                out = 0
-                for i, prim in enumerate(step["prims"]):
-                    out = self.compute(prim, token, i, n)
-                for cast in step["cast"]:
-                    loop = cast.get("loopout", "both")
-                    if cast["dest"] < 0:
-                        if token == last:
-                            self.sim.finish(token, self.now)
-                    elif loop == "both" or token < last:
-                        if loop == "false":
-                            self.sim.finish(token, self.now)
-                        start = self.now
-                        size = -(-out // cast.get("weight", 1))
-                        yield "send", cast["dest"], cast.get("tag", cast["dest"]), size
-                        self.sim.record(Record(self.id, token, "send", start, self.now,
-                                               sent=size))
+        for token in range(self.sim.tokens + 1):
+            for flight in range(self.sim.flights):
+                if self.sim.rules.managed_sram:
+                    self.sram.drop_dead()
+                for n, step in enumerate(self.steps):
+                    yield from self.step(token, flight, n, step)
 
-    def compute(self, prim, token, i, n):
+    def step(self, token, flight, n, step):
+        last = token == self.sim.tokens
+        for _ in range(step["recv_cnt"]):
+            if token or n or self.id not in self.sim.sources:
+                yield "recv", step.get("recv_tag", self.id)
+        out = 0
+        for prim in step["prims"]:
+            out = self.compute(prim, token, flight, n)
+        for cast in step["cast"]:
+            loop = cast.get("loopout", "both")
+            if cast["dest"] < 0:
+                if last:
+                    self.sim.finish(token, self.now)
+            elif loop == "both" or not last:
+                size = -(-out // cast.get("weight", 1))
+                start = self.now
+                # The last stage leaves its result for the first and goes on, or a full
+                # pipeline would wait for itself.
+                kind = "send"
+                if loop == "false":
+                    self.sim.finish(token, self.now)
+                    kind = "leave"
+                yield kind, cast["dest"], cast.get("tag", cast["dest"]), size
+                self.sim.record(Record(self.id, token, "send", start, self.now, sent=size))
+
+    def compute(self, prim, token, flight, n):
         """Run one operation and return the size of its output."""
         chip, rules, sram = self.sim.chip, self.sim.rules, self.sram
         name, address = prim["type"], prim["sram_address"]
         op = operation(chip, rules, name, self.params(prim, token), self.sim.prompt + token)
         labels = address["indata"].split()
         prefix = address["outdata"].rpartition("_")[0] or address["outdata"]
-        sram_ns = rom_ns = 0
+        sram_ns = rom_ns = cache_ns = 0
         read = written = weight_read = 0
 
         for label, size in zip(labels, op.inputs):
@@ -363,14 +376,20 @@ class Core:
             sram_ns += chip.sram_ns(op.weights)
 
         # the C++ simulator keeps the caches of all of a core's layers in one block
-        cache = CACHE + (str(self.layers[n]) if rules.prompt_in_cache else str(token > 0))
+        cache = CACHE + (f"{self.layers[n]}/{flight}" if rules.prompt_in_cache
+                         else str(token > 0))
         if op.cache_write:
-            r, w = sram.grow(cache, op.cache_write)
-            read, written = read + r, written + w
+            separate = min(op.cache_write, chip.cache_bytes - sum(self.cache.values()))
+            self.cache[cache] += separate
+            if op.cache_write > separate:
+                r, w = sram.grow(cache, op.cache_write - separate)
+                read, written = read + r, written + w
         if op.cache_read:
-            r, w = sram.read(cache)
-            read, written = read + r, written + w
-            sram_ns += chip.sram_ns(sram.blocks[cache].size)
+            cache_ns = self.cache[cache] / chip.cache_bytes_per_ns
+            if cache in sram.blocks:
+                r, w = sram.read(cache)
+                read, written = read + r, written + w
+                sram_ns += chip.sram_ns(sram.blocks[cache].size)
         sram_ns += 2 * chip.sram_ns(op.scratch)
 
         for label in labels:
@@ -383,9 +402,9 @@ class Core:
         late = sram.put(address["outdata"], op.output, op.output) if op.output else 0
         after = late / chip.dram_bytes_per_ns
         if rules.overlap_dram:
-            busy = max(compute, sram_ns, rom_ns, read_ns + before + after)
+            busy = max(compute, sram_ns, rom_ns, cache_ns, read_ns + before + after)
         else:
-            busy = read_ns + max(compute, sram_ns + rom_ns + before) + after
+            busy = read_ns + max(compute, sram_ns + rom_ns + cache_ns + before) + after
         start, self.now = self.now, self.now + busy + chip.step_ns
         self.sim.record(Record(self.id, token, name, start, self.now, compute, read,
                                written + late, weight_read, macs=op.macs))
@@ -393,13 +412,15 @@ class Core:
 
 
 class Simulation:
-    def __init__(self, workload, chip, rules):
-        self.chip, self.rules = chip, rules
+    def __init__(self, workload, chip, rules, flights):
+        self.chip, self.rules, self.flights = chip, rules, flights
         self.vars = workload["vars"]
         self.prompt, self.tokens = self.vars["T"], self.vars["loop"] - 1
         self.sources = {s["dest"] for s in workload["source"]}
         self.records, self.ends = [], [0.0] * (self.tokens + 1)
         self.cores = [Core(self, c) for c in workload["chips"][0]["cores"]]
+        if not 1 <= flights <= self.vars["pp"]:
+            raise ValueError(f"flights must be 1 to {self.vars['pp']}, one per stage")
 
     def record(self, r):
         self.records.append(r)
@@ -411,8 +432,8 @@ class Simulation:
         """A message starts when both sides are ready, so no global clock is needed:
         run each core until it has to wait for another."""
         programs = {c.id: c.program() for c in self.cores}
-        senders = defaultdict(deque)        # (receiver, tag) -> waiting (core, bytes)
-        receivers = {}                      # (receiver, tag) -> waiting core
+        senders = defaultdict(deque)    # (receiver, tag) -> (core or None, bytes, time)
+        receivers = {}                  # (receiver, tag) -> waiting core
         ready, by_id, active = deque(self.cores), {c.id: c for c in self.cores}, set(programs)
         while ready:
             core = ready.popleft()
@@ -420,19 +441,24 @@ class Simulation:
             if request is None:
                 active.discard(core.id)
                 continue
-            if request[0] == "send":
+            if request[0] != "recv":
                 key = request[1], request[2]
-                senders[key].append((core, request[3]))
+                waits = request[0] == "send"
+                senders[key].append((core if waits else None, request[3], core.now))
+                if not waits:
+                    ready.append(core)
             else:
                 key = core.id, request[1]
                 receivers[key] = core
             if key in receivers and senders[key]:
                 receiver = receivers.pop(key)
-                sender, size = senders[key].popleft()
-                end = (max(sender.now, receiver.now) + self.chip.message_ns
-                       + self.chip.cycle_ns * math.ceil(size / self.chip.link_bytes))
-                sender.now = receiver.now = end
-                ready.extend((sender, receiver))
+                sender, size, since = senders[key].popleft()
+                receiver.now = (max(since, receiver.now) + self.chip.message_ns
+                                + self.chip.cycle_ns * math.ceil(size / self.chip.link_bytes))
+                ready.append(receiver)
+                if sender:
+                    sender.now = receiver.now
+                    ready.append(sender)
         if active:
             raise RuntimeError(f"cores {sorted(active)} wait for messages that never come")
         return Result(self.passes(), self.records)
@@ -448,8 +474,8 @@ class Simulation:
         return out
 
 
-def run(workload, chip=Chip(), rules=BETTER):
-    return Simulation(workload, chip, rules).run()
+def run(workload, chip=Chip(), rules=BETTER, flights=1):
+    return Simulation(workload, chip, rules, flights).run()
 
 
 def workload(prompt=1024, output=20, batch=1, layers=32, stages=16, split=4,
