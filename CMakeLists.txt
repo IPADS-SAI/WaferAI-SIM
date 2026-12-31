@@ -31,6 +31,8 @@ include_directories(
 )
 
 
+# libengine.so needs position-independent code, also from DRAMSys
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(DRAMSys)
 
 # 搜索所有.cpp文件
@@ -42,6 +44,7 @@ list(FILTER SRC_FILES EXCLUDE REGEX ".*/main\\.cpp")
 list(FILTER SRC_FILES EXCLUDE REGEX ".*/build/.*")
 list(FILTER SRC_FILES EXCLUDE REGEX ".*/test/.*")
 list(FILTER SRC_FILES EXCLUDE REGEX ".*/config_generation/.*")
+list(FILTER SRC_FILES EXCLUDE REGEX ".*/llm/engine/.*")
 
 
 # # 定义生成的目标
@@ -129,6 +132,19 @@ function(add_test_executable target_name test_main_file)
 endfunction()
 
 add_test_executable(npusim       "./llm/unittest/npusim.cpp")
+
+# The simulator as a library with a C interface, for slabcity/engine.py
+add_library(engine SHARED ${SRC_FILES} ./llm/engine/engine_api.cpp)
+target_include_directories(engine PRIVATE ./llm/engine)
+target_link_libraries(engine PRIVATE
+    systemc cairo sfml-graphics sfml-system sfml-window m pthread
+    DRAMSys::libdramsys DRAMSys::util DRAMSys::config)
+target_compile_options(engine PRIVATE
+    -O3 -fvisibility=hidden
+    -Wno-unused-result -Wno-ignored-pragmas -Wno-unknown-attributes
+    -DBROAD_W=16)
+target_compile_definitions(engine PRIVATE
+    L1CACHESIZE=${L1CACHESIZE} L2CACHESIZE=${L2CACHESIZE})
 # add_test_executable(load_config  "./llm/unittest/load_config.cpp")      
 # add_test_executable(global_chip_test  "./llm/unittest/global_chip_test.cpp")
 

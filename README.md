@@ -32,19 +32,15 @@ Everything runs directly on Ubuntu or Debian, without Docker:
 
 ```bash
 cd slabcity
-make deps && make                          # models, tests, and the paper (PDF)
-make deps-sim && make sim && make compare  # simulator: weights in DRAM against ROM
+make deps && make                 # models, chip simulation, tests, and the paper (PDF)
+make deps-sim && make engine      # optional: the C++ simulator as a library for Python
 ```
 
-`make compare` runs WaferAI-SIM twice on the same 2.9-billion-weight model and 64-core chip, serving one request:
+The chip is modeled in Python ([chip.py](slabcity/chip.py)). WaferAI-SIM, the C++ simulator in this repository, is loaded through `ctypes` ([engine.py](slabcity/engine.py)) where its detail is needed, and to check the Python model. With the same rules, the two agree within 1% on the example below.
 
-| | Weights in DRAM | Weights in ROM |
-| --- | ---: | ---: |
-| Time per generated token | 3.16 ms | 0.87 ms |
-| DRAM energy per generated token | 69 mJ | 0 |
-| Time to read a 1,024-token prompt | 197 ms | 194 ms |
+![Time and DRAM energy with weights in DRAM and in ROM](slabcity/simulate.png)
 
-These are simulated figures, and one request at a time is the best case for ROM. [slabcity/README.md](slabcity/README.md) explains the limits, the other scripts, and what was changed in the simulator.
+This is a 2.9-billion-weight model on 64 cores, with 1,024-token prompts. With one request and DRAM as fast as that of an H100 GPU, weights in ROM make each generated token 6.4 times faster and need no DRAM traffic. The advantage in time is almost gone at 32 requests: beyond 8, the attention cache no longer fits in SRAM and has to be fetched from DRAM in both designs. **A slab needs enough memory for the attention cache as well as ROM for the weights.** [slabcity/README.md](slabcity/README.md) explains the assumptions.
 
 The rest of this page describes WaferAI-SIM, the simulator by IPADS-SAI that this fork builds on.
 
@@ -92,6 +88,7 @@ cd slabcity
 make deps-sim   # installs apt packages (asks for sudo)
 make sim        # builds slabcity/build/sim/npusim
 make sim-test   # runs one short simulation
+make engine     # the same simulator as a library for Python, /tmp/engine.so
 ```
 
 This needs CMake 3.24 or later: Ubuntu 24.04 (tested) or Debian 12 and later (not tested).
