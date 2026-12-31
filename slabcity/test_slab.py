@@ -1,10 +1,14 @@
 """Checks against known answers. Run with: python3 -m unittest"""
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 import defect_harvest as dh
 import energy_model as em
+import simulate
 import slabmodel as m
 import topography as t
 from slab_map import CELL_CM2, District, SlabMap, history
@@ -94,6 +98,36 @@ class Energy(unittest.TestCase):
     def test_breakeven_is_consistent(self):
         t_months = em.shortest_lifetime(28, 0.2, m.gpu_energy(64))
         self.assertAlmostEqual(em.total_energy(28, t_months, 0.2), m.gpu_energy(64), places=9)
+
+
+class Simulate(unittest.TestCase):
+    """The parts of simulate.py that do not need the simulator."""
+
+    def counters(self, time_ns, dram_gb):
+        return {"time_ns": time_ns, "dram_read_bytes": dram_gb * 1e9,
+                "dram_write_bytes": 0, "matmul_macs": 0}
+
+    def test_phases_skip_the_slow_first_tokens(self):
+        starts = [self.counters(100, 5), self.counters(190, 9),
+                  self.counters(200, 10), self.counters(203, 12)]
+        prompt, token = simulate.phases(
+            {"token_starts": starts, "total": self.counters(206, 14)})
+        self.assertEqual(prompt["time_ns"], 100)
+        self.assertEqual(token["time_ns"], 3)
+        self.assertEqual(token["dram_read_bytes"], 2e9)
+
+    def test_energy(self):
+        dram, arithmetic = simulate.energy(self.counters(0, 1) | {"matmul_macs": 1e9}, 28)
+        self.assertAlmostEqual(dram, 8e9 * m.HBM_J_PER_BIT)
+        self.assertAlmostEqual(arithmetic, 1e9 * m.weight_energy(28))
+
+    def test_model_matches_the_workload_generator(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = simulate.write_configs(Path(d), 1024, 20, 0)
+            v = json.loads((folder / "workload.json").read_text())["vars"]
+        self.assertEqual((v["P"], v["NH"], v["DH"], v["J"], v["L"]),
+                         (simulate.HIDDEN, simulate.HEADS, simulate.HEAD,
+                          simulate.FFN, simulate.LAYERS))
 
 
 if __name__ == "__main__":

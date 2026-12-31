@@ -16,7 +16,7 @@ APT_PAPER := python3 python3-numpy python3-matplotlib latexmk lmodern texlive-la
 APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 
 .PHONY: all help deps deps-sim paper run estimates latency map defects energy \
-        topography check test sim sim-test clean
+        topography check test sim sim-test compare clean
 .DELETE_ON_ERROR:
 
 all: run test check paper
@@ -32,6 +32,7 @@ help:
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
 	@echo "make sim        build the simulator, $(B)/sim/npusim"
 	@echo "make sim-test   run one short simulation (about 90 seconds)"
+	@echo "make compare    simulate weights in DRAM against weights in ROM (about a minute)"
 	@echo "make clean      delete $(B)/"
 
 deps:
@@ -42,8 +43,10 @@ deps-sim:
 	$(SUDO) apt-get update
 	$(SUDO) apt-get install -y --no-install-recommends $(APT_SIM)
 
+# Git ignores everything in here, this file included.
 $(B):
 	mkdir -p $@
+	echo '*' > $@/.gitignore
 
 # --- paper ----------------------------------------------------------------------
 paper: $(B)/slab_city.pdf
@@ -123,6 +126,9 @@ sim-test: sim
 	@grep -a -q "All requests finished" $(B)/sim-run/run.log \
 	  && echo "simulation finished; log in $(B)/sim-run/run.log" \
 	  || { tail -20 $(B)/sim-run/run.log; exit 1; }
+
+compare: sim
+	$(PYTHON) simulate.py
 
 clean:
 	rm -rf $(B) __pycache__
