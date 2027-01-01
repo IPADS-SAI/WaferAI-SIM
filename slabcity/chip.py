@@ -65,6 +65,8 @@ class Chip:
     cache_bytes_per_ns: float = 4096        # its speed; the default is that of the SRAM
     weights_in_rom: bool = False
     rom_bits: int = 0               # per cycle and core; 0 keeps pace with any use
+    rom_read_ns: float = 0          # if set, the ROM multiplies too, and this is its time
+                                    # to use all weights of a matrix for one token
     step_ns: float = 12             # control time around each operation
     message_ns: float = 43          # request, acknowledgement and hops of a message
 
@@ -350,7 +352,8 @@ class Core:
         """Run one operation and return the size of its output."""
         chip, rules, sram = self.sim.chip, self.sim.rules, self.sram
         name, address = prim["type"], prim["sram_address"]
-        op = operation(chip, rules, name, self.params(prim, token), self.sim.prompt + token)
+        p = self.params(prim, token)
+        op = operation(chip, rules, name, p, self.sim.prompt + token)
         labels = address["indata"].split()
         prefix = address["outdata"].rpartition("_")[0] or address["outdata"]
         sram_ns = rom_ns = cache_ns = 0
@@ -396,7 +399,10 @@ class Core:
             if not label.startswith("_"):
                 sram.remove(label)
 
-        compute = chip.compute_ns(op)
+        if op.macs and chip.weights_in_rom and chip.rom_read_ns:
+            compute, rom_ns = chip.rom_read_ns * p["B"] * p["T"], 0
+        else:
+            compute = chip.compute_ns(op)
         read_ns = read / chip.dram_bytes_per_ns
         before = written / chip.dram_bytes_per_ns
         late = sram.put(address["outdata"], op.output, op.output) if op.output else 0

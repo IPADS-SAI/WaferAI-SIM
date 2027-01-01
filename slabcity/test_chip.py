@@ -69,6 +69,13 @@ class Model(unittest.TestCase):
     def test_nothing_is_read_twice_when_all_fits(self):
         self.assertEqual(sum(p.dram_read for p in self.dram[1:]), 0)
 
+    def test_rom_that_multiplies_sets_the_pace(self):
+        """Four matrices in each of two layers, each read once for each token."""
+        slow = chip.Chip(weights_in_rom=True, rom_read_ns=1e5)
+        p = chip.run(self.work, slow).passes
+        self.assertAlmostEqual(p[-1].time_ns / (2 * 4 * 1e5), 1, delta=0.03)
+        self.assertGreater(p[0].time_ns, SMALL["prompt"] * 2 * 4 * 1e5)
+
     def test_attention_slows_down_as_the_context_grows(self):
         long = chip.run(chip.workload(**{**SMALL, "prompt": 1024}),
                         chip.Chip(weights_in_rom=True)).passes

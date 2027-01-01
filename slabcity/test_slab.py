@@ -6,6 +6,7 @@ import numpy as np
 import defect_harvest as dh
 import energy_model as em
 import cache_memory as cm
+import rom_speed as rs
 import slabmodel as m
 import topography as t
 from slab_map import CELL_CM2, District, SlabMap, history
@@ -127,6 +128,26 @@ class CacheMemory(unittest.TestCase):
         def versions(area, memory):
             return len(history(SlabMap(2, 2), area, memory_cm2=memory))
         self.assertGreater(versions(50, 50), 1.5 * versions(100, 0))
+
+
+class RomSpeed(unittest.TestCase):
+    def test_throughput_agrees_with_structure(self):
+        """Two independent routes to the time FSDB needs to use all its weights."""
+        self.assertAlmostEqual(rs.FSDB.read_s / (rs.FSDB_CYCLES / rs.FSDB_HZ), 1, delta=0.04)
+
+    def test_conversations_solve_the_balance(self):
+        """N = tokens/s x time per token."""
+        for r in (rs.FSDB, rs.DSC_ROM):
+            for x in (cm.MRAM, cm.SRAM):
+                self.assertAlmostEqual(rs.conversations(r, x),
+                                       rs.tokens_per_s(r) * rs.token_s(r, x))
+
+    def test_less_energy_needs_more_conversations(self):
+        self.assertGreater(rs.conversations(rs.FSDB, cm.MRAM, rs.IDEAL_J),
+                           5 * rs.conversations(rs.FSDB, cm.MRAM))
+
+    def test_warming_during_a_read_is_small(self):
+        self.assertLess(rs.pulse(rs.FSDB)[1], 2)
 
 
 if __name__ == "__main__":

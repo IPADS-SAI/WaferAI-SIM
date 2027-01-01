@@ -27,6 +27,7 @@ make         # runs the scripts and tests, checks the paper's numbers, builds bu
 | `engine.py` | Loads the C++ simulator with `ctypes` |
 | `simulate.py` | Compares weights in DRAM and in ROM: time, traffic, and energy |
 | `cache_memory.py` | How much memory a slab needs beside its ROM, which kind, and what it costs |
+| `rom_speed.py` | Whether published ROM arrays are fast enough, and how many conversations a slab then needs |
 | `test_chip.py` | Tests of `chip.py`, and of the C++ engine where it has been built |
 | `test_slab.py` | Tests against known answers |
 | `check_paper.py` | Fails if a checked number in `slab_city.tex` differs from the model |
@@ -82,7 +83,7 @@ An earlier version of this page gave 3.16 ms per token with weights in DRAM. Tha
 
 **On a 70B slab at 28 nm, that memory can take more area than the ROM.** The model has 80 layers, so keeping all of them busy takes at least 80 conversations. The ROM covers 142 cm². With 8,192 tokens each, 80 conversations need 12 times that area in MRAM and 22 times in SRAM.
 
-**Faster layers need less memory.** If a layer computes in short bursts and then cools, fewer conversations keep the slab at its power limit. At 16 times the average speed, 5 conversations are enough, and 8,192 tokens of MRAM cache fit in 0.8 of the ROM's area. Each user also gets answers 16 times faster. The area of the extra arithmetic is not counted, and whether ROM can be read that fast is an open question.
+**Faster layers need less memory.** If a layer computes in short bursts and then cools, fewer conversations keep the slab at its power limit. At 16 times the average speed, 5 conversations are enough, and 8,192 tokens of MRAM cache fit in 0.8 of the ROM's area. Each user also gets answers 16 times faster. [ROM speed](#rom-speed) below looks at whether ROM can be read that fast.
 
 | 28 nm | Mb/mm² | Read, pJ/bit | Cache energy per token at 8,192 tokens, 4x burst | Main drawback |
 | --- | ---: | ---: | ---: | --- |
@@ -98,6 +99,44 @@ Weight arithmetic takes 17 mJ on the same scale. These are ideal energies, witho
 - **Memory can be reused, ROM cannot.** If each model keeps its memory and only the ROM is retired, a 0.7 m² slab with four models updated yearly lasts 9.2 years instead of 4.8 (`make map`, 4,096 tokens, 4x burst). The 4.8 years retire an equal area of memory and supporting circuits with every version, as in the paper. The live ROM drifts away from the memory as the slab fills, but the extra energy stays small; `make map` prints it.
 
 Sources: SRAM cell, 0.127 µm² ([VLSI 2009](https://archive.vlsisymposium.org/09web/technology/tec_abstract/11A-2.htm)), of which cells fill 70% (ITRS 2012, through [Hanlon](https://arxiv.org/abs/1210.1158)); SRAM energy, 52.5 fJ/bit at 0.45 V ([Biswas 2016](https://doi.org/10.1109/esscirc.2016.7598334)), scaled here to 0.9 V; gain cell, [HyGain 2023](https://doi.org/10.1145/3572839); MRAM density of a separate 28 nm memory chip ([TechInsights](https://techinsights.com/ja/node/33993)), energy ([Patrigeon 2019](https://doi.org/10.1109/access.2019.2906942)), and wear ([Lee 2019](https://doi.org/10.1109/iedm19573.2019.8993551), as reported by [PC Watch](https://pc.watch.impress.co.jp/docs/news/event/1225313.html); [Chih 2020](https://doi.org/10.1109/isscc19947.2020.9062955) for 10⁶); wires ([Gudaparthi 2019](https://doi.org/10.1145/3352460.3358316), taking the chip length as 20 mm). Most were read as abstracts or reports, not full papers, so check them before citing.
+
+### ROM speed
+
+`make rom-speed` replaces the free choice of burst above with the speed of published arrays.
+
+![Speed of published ROM arrays, and the area of cache memory that follows](rom_speed.png)
+
+**Published designs are fast enough.** In these arrays the ROM also multiplies, and many weights share one multiplier. What matters is the time to use every weight once:
+
+| Array | Process | Mb/mm² | Time | Evidence |
+| --- | --- | ---: | ---: | --- |
+| [FSDB](https://past.date-conference.com/proceedings-archive/2026/DATA/145.pdf) | 28 nm | 40.2 | 1.7 µs | Simulated from its layout, not built |
+| DSC-ROM | 28 nm | 27.9 | 4.4 µs | As cited in the FSDB paper |
+| [DCiROM](https://www.aspdac.com/aspdac2025/archive/pdf/1D-4.pdf) | 65 nm | 0.49 | 0.06 µs | Measured chip |
+
+Cooling needs each matrix only every 23 µs at 1x burst, or 1.4 µs at 16x. The densities include the multipliers, so the extra arithmetic needs no further area. Both 28 nm arrays are denser than the 19.7 Mb/mm² that the paper assumes. Taalas says that its HC1 chip (6 nm) gives each user about 17,000 tokens/s, which is 1.8 µs for a whole layer.
+
+**A 70B slab then needs a few conversations, not 80.** Estimates for 28 nm and 10 W/cm²:
+
+| | FSDB | DSC-ROM |
+| --- | ---: | ---: |
+| ROM area | 70 cm² | 100 cm² |
+| Tokens/s that cooling allows | 5,400 | 7,800 |
+| Conversations needed | 3.3 | 11 |
+| Tokens/s for each | 1,600 | 700 |
+| MRAM for 8,192 tokens each | 73 cm² | 245 cm² |
+| MRAM for 32,768 tokens each | 292 cm² | 980 cm² |
+
+Denser ROM gives less area to cool, so the slab makes fewer tokens in total.
+
+- **Energy matters most.** The table uses the paper's 1.84 pJ per weight for everything a token needs. At 4.35 pJ (HC1 scaled to 28 nm), FSDB needs 1.6 conversations for 2,300 tokens/s. At 0.25 pJ (arithmetic alone), it needs 22 for 40,000 tokens/s.
+- **Power comes in pulses.** If all that energy is spent inside the layer that is computing, it takes about 1,100 W/cm² for 1.7 µs. Thick silicon warms by only 1 K, but supplying the current is not modeled and may be hard. The FSDB array alone takes 13 W/cm².
+- **Four steps per layer.** Matrices that can run at the same time do. Fewer steps would need fewer conversations.
+- **Cache reads.** MRAM is taken to read a whole array in 3.1 µs, from a 1 Mb, 22 nm macro with 42.6 GB/s ([ISSCC 2020](https://ieeexplore.ieee.org/document/9063072/)). The cache of each conversation is spread over all arrays of its layer. SRAM is assumed to take 1 µs.
+- **Wear.** With fewer conversations, each one writes more often: MRAM lasts 1 year at 10⁸ writes and 97 years at 10¹⁰.
+- **The array in the paper.** BitROM reads one row at a time. By its published layout, using all weights takes about 65,536 cycles, so it would need a 1 GHz clock to reach the cooling limit at 65 nm. That clock is not given in its paper.
+
+`Chip(rom_read_ns=...)` puts such an array into `chip.py`. With FSDB, the 64-core example makes 2,600 tokens/s for one conversation and 42,000 for 16, without a cooling limit.
 
 ### Python and C++
 
