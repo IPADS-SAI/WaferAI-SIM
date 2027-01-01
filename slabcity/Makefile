@@ -12,14 +12,15 @@ ENGINE ?= /tmp/engine.so
 export ENGINE
 ROOT   := $(abspath ..)
 
-APT_PAPER := python3 python3-numpy python3-matplotlib latexmk lmodern texlive-latex-base \
+APT_PAPER := python3 python3-numpy python3-matplotlib python3-scipy latexmk lmodern texlive-latex-base \
              texlive-latex-recommended texlive-latex-extra texlive-pictures \
              texlive-fonts-recommended
 APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 
 .PHONY: all help deps deps-sim paper run estimates latency map defects energy \
         topography check test sim sim-test engine compare \
-        compare-engine cache-memory rom-speed clean
+        compare-engine cache-memory rom-speed \
+        power-delivery clean
 .DELETE_ON_ERROR:
 
 all: run test check paper
@@ -30,7 +31,7 @@ help:
 	@echo "make paper      build $(B)/slab_city.pdf"
 	@echo "make run        run every script: estimates, latency, map, defects,"
 	@echo "                energy, topography, compare, cache-memory,"
-	@echo "                rom-speed (each is also a target)"
+	@echo "                rom-speed, power-delivery (each is also a target)"
 	@echo "make test       run the tests"
 	@echo "make check      compare the paper's numbers with the model"
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
@@ -65,7 +66,8 @@ $(B)/slab_city.pdf: slab_city.tex | $(B)
 	@echo "built $@"
 
 # --- scripts --------------------------------------------------------------------
-run: estimates latency map defects energy topography compare cache-memory rom-speed
+run: estimates latency map defects energy topography compare cache-memory rom-speed \
+     power-delivery
 
 estimates:
 	$(PYTHON) estimates.py
@@ -152,6 +154,9 @@ cache-memory: | $(B)
 
 rom-speed: | $(B)
 	$(PYTHON) rom_speed.py
+
+power-delivery: | $(B)
+	$(PYTHON) power_delivery.py
 
 compare-engine: engine
 	$(PYTHON) simulate.py --engine

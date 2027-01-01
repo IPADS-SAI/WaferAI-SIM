@@ -6,6 +6,7 @@ import numpy as np
 import defect_harvest as dh
 import energy_model as em
 import cache_memory as cm
+import power_delivery as pd
 import rom_speed as rs
 import slabmodel as m
 import topography as t
@@ -148,6 +149,44 @@ class RomSpeed(unittest.TestCase):
 
     def test_warming_during_a_read_is_small(self):
         self.assertLess(rs.pulse(rs.FSDB)[1], 2)
+
+
+class PowerDelivery(unittest.TestCase):
+    def test_average_matches_the_cooling_limit(self):
+        """Busy arrays times their pulse give back the power that sets their number."""
+        for r in (rs.FSDB, rs.DSC_ROM):
+            n = rs.conversations(r, cm.MRAM)
+            reads = rs.SERIAL_MATRICES * r.read_s
+            share = reads / (reads + rs.READ_S["STT-MRAM"] / n)
+            self.assertAlmostEqual(pd.pulse_a_mm2(r) * n * share / pd.MATRICES,
+                                   pd.average_a_mm2())
+
+    def test_even_spacing_leaves_one_array_at_work(self):
+        for r in (rs.FSDB, rs.DSC_ROM):
+            g = pd.smooth_g(r)
+            self.assertAlmostEqual(pd.region_peak(r, g, pd.even(r)), 1 / g)
+            self.assertEqual(pd.region_peak(r, 1, pd.even(r)), 1)
+
+    def test_grid_loss_of_strip_pads(self):
+        """A pad as wide as the cell leaves nothing to cross; a small one costs more, near
+        (ln(1/share) - 0.46) / 2 pi for a round pad of the same area (Poisson cell)."""
+        self.assertGreater(pd.grid_factor(60, 0.1), pd.grid_factor(60, 0.5))
+        radius = 0.1 / np.pi ** 0.5
+        cell = np.pi ** -0.5            # round cell of the same area
+        exact = (np.log(cell / radius) - (1 - (radius / cell) ** 2) / 2) / (2 * np.pi)
+        self.assertAlmostEqual(pd.grid_factor(200) / exact, 1, delta=0.08)
+
+    def test_dip_against_integration(self):
+        """The formulas against stepping through the circuit in time."""
+        from scipy.integrate import solve_ivp
+        a, c, hz = 2.0, 1e-7, 5e6
+        w = 2 * np.pi * hz / np.sqrt(2 + np.sqrt(5))
+        for ramp in (0.0, 1e-7):
+            def rhs(t, y):
+                load = a * (min(t / ramp, 1) if ramp else 1)
+                return [-load / c - 2 * w * y[0] - w ** 2 * y[1], y[0]]
+            y = solve_ivp(rhs, (0, 5e-7), [0, 0], max_step=5e-10, rtol=1e-8).y[0]
+            self.assertAlmostEqual(-y.min() / pd.dip_v(a, c, hz, ramp), 1, delta=2e-3)
 
 
 if __name__ == "__main__":

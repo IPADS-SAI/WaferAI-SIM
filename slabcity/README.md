@@ -28,6 +28,7 @@ make         # runs the scripts and tests, checks the paper's numbers, builds bu
 | `simulate.py` | Compares weights in DRAM and in ROM: time, traffic, and energy |
 | `cache_memory.py` | How much memory a slab needs beside its ROM, which kind, and what it costs |
 | `rom_speed.py` | Whether published ROM arrays are fast enough, and how many conversations a slab then needs |
+| `power_delivery.py` | Whether a slab can be supplied with the current that its ROM takes in pulses; needs scipy |
 | `test_chip.py` | Tests of `chip.py`, and of the C++ engine where it has been built |
 | `test_slab.py` | Tests against known answers |
 | `check_paper.py` | Fails if a checked number in `slab_city.tex` differs from the model |
@@ -130,13 +131,39 @@ Cooling needs each matrix only every 23 µs at 1x burst, or 1.4 µs at 16x. The 
 Denser ROM gives less area to cool, so the slab makes fewer tokens in total.
 
 - **Energy matters most.** The table uses the paper's 1.84 pJ per weight for everything a token needs. At 4.35 pJ (HC1 scaled to 28 nm), FSDB needs 1.6 conversations for 2,300 tokens/s. At 0.25 pJ (arithmetic alone), it needs 22 for 40,000 tokens/s.
-- **Power comes in pulses.** If all that energy is spent inside the layer that is computing, it takes about 1,100 W/cm² for 1.7 µs. Thick silicon warms by only 1 K, but supplying the current is not modeled and may be hard. The FSDB array alone takes 13 W/cm².
+- **Power comes in pulses.** If all that energy is spent inside the layer that is computing, it takes about 1,100 W/cm² for 1.7 µs. Thick silicon warms by only 1 K, but supplying the current needs care; see [Power delivery](#power-delivery). The FSDB array alone takes 13 W/cm².
 - **Four steps per layer.** Matrices that can run at the same time do. Fewer steps would need fewer conversations.
 - **Cache reads.** MRAM is taken to read a whole array in 3.1 µs, from a 1 Mb, 22 nm macro with 42.6 GB/s ([ISSCC 2020](https://ieeexplore.ieee.org/document/9063072/)). The cache of each conversation is spread over all arrays of its layer. SRAM is assumed to take 1 µs.
 - **Wear.** With fewer conversations, each one writes more often: MRAM lasts 1 year at 10⁸ writes and 97 years at 10¹⁰.
 - **The array in the paper.** BitROM reads one row at a time. By its published layout, using all weights takes about 65,536 cycles, so it would need a 1 GHz clock to reach the cooling limit at 65 nm. That clock is not given in its paper.
 
 `Chip(rom_read_ns=...)` puts such an array into `chip.py`. With FSDB, the 64-core example makes 2,600 tokens/s for one conversation and 42,000 for 16, without a cooling limit.
+
+### Power delivery
+
+`make power-delivery` asks whether the slab can be supplied with these pulses.
+
+![Largest current in a region, and the capacitance that limits the voltage dip](power_delivery.png)
+
+**If each matrix is a block of its own, no.** At 0.9 V an FSDB array takes up to 12 A/mm² while it computes, 110 times the average. Chips today take about 1 A/mm², and vertical supply has been designed for 2. Capacitors cannot carry a pulse either: the array uses 20.6 µC/mm², and a trench capacitor gives 0.015 µC/mm² before the voltage falls by 5%.
+
+**Mixing matrices solves it.** Cut every matrix into tiles and mix the tiles of matrices that follow each other in the model. If a region holds as many matrices as lie between two conversations, exactly one is at work there at a time, and the region draws little more than the average:
+
+| | FSDB, unmixed | FSDB, 106 mixed | DSC-ROM, unmixed | DSC-ROM, 29 mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Largest current, A/mm² | 12 | 0.12 | 3.2 | 0.11 |
+| Farthest distance between supply pads | 0.7 mm | 7.4 mm | 1.4 mm | 7.5 mm |
+| Regulator bandwidth with trench capacitors | 96 MHz | 0.9 MHz | 26 MHz | 0.9 MHz |
+| Regulator bandwidth with flat capacitors | 1,900 MHz | 18 MHz | 500 MHz | 17 MHz |
+| Energy to carry values further | 0.1% | 1.5% | 0.2% | 0.9% |
+
+- **Much less mixing is enough for the current.** With 16 matrices per region, FSDB stays below 1 A/mm².
+- **Conversations should be evenly spaced.** At random places, FSDB with 106 mixed typically reaches 0.23 A/mm², and 0.35 in the worst of 200 draws. For DSC-ROM with 29 mixed it is 0.34 and 0.67.
+- **Starting gently helps.** If an array starts up over 5% of its read (84 ns), unmixed FSDB needs 32 MHz with trench capacitors instead of 96.
+- **The size of the pulse is uncertain.** It assumes that all energy of a token is spent in the arrays. By energy per weight it ranges from 1.6 A/mm² (arithmetic alone) to 29 (HC1 scaled to 28 nm). Mixing divides each by the same number.
+- **Assumptions.** 5% of the voltage may be lost in the metal and another 5% in a dip; supply and return share a 3 µm copper layer; pads are a tenth as wide as their distance; regulators are ideal; all matrices are equally large. Attention, the loss in the regulators, and the wiring space that mixing takes are not modeled. The energy to carry values is 11% of the arithmetic alone.
+
+Sources: current of today's chips ([arXiv 2309.10141](https://arxiv.org/abs/2309.10141)); 2 A/mm² at more than 80% efficiency ([arXiv 2606.28837](https://arxiv.org/abs/2606.28837)); flat capacitor, 3.5 µF over 200 mm² ([WikiChip](https://fuse.wikichip.org/?p=3144)); trench capacitor, up to 340 nF/mm² (TSMC, IEDM 2019, [abstract](https://katalog.lib.cas.cz/KNAV/EdsRecord/edsair,edsair.doi...........f498cd00ce238d270fb2ab2ae01e14f0)); on-chip regulators with up to 80 MHz bandwidth ([Burton 2014](https://xdevs.com/doc/_Metrology/burton2014.pdf)). Read as abstracts or excerpts.
 
 ### Python and C++
 
