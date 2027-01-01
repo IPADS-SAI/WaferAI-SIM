@@ -10,6 +10,7 @@ import power_delivery as pd
 import rom_speed as rs
 import slabmodel as m
 import topography as t
+import wiring as wi
 from slab_map import CELL_CM2, District, SlabMap, history
 
 
@@ -187,6 +188,35 @@ class PowerDelivery(unittest.TestCase):
                 return [-load / c - 2 * w * y[0] - w ** 2 * y[1], y[0]]
             y = solve_ivp(rhs, (0, 5e-7), [0, 0], max_step=5e-10, rtol=1e-8).y[0]
             self.assertAlmostEqual(-y.min() / pd.dip_v(a, c, hz, ramp), 1, delta=2e-3)
+
+
+class Wiring(unittest.TestCase):
+    def setUp(self):
+        self.a = pd.pulse_a_mm2(rs.FSDB)
+
+    def test_small_tiles_act_like_even_current(self):
+        """Both voltage losses approach those of power_delivery.py."""
+        tile, mean = 0.02, self.a / (106 * m.AREA_FACTOR)
+        cell = wi.cell_mm(tile, 106)
+        self.assertAlmostEqual(wi.pad_pitch_mm(self.a, tile, cell)
+                               / pd.pad_pitch_mm(mean, pd.grid_factor()), 1, delta=0.06)
+        self.assertAlmostEqual(wi.dip_v(self.a, tile, cell, 340e-9, 1e6)
+                               / pd.dip_v(mean, 340e-9, 1e6), 1, delta=0.01)
+
+    def test_large_tiles_need_closer_pads_and_faster_regulators(self):
+        large, small = (wi.row(rs.FSDB, 106, parts) for parts in (1, 16))
+        self.assertLess(large["pad_pitch_mm"], small["pad_pitch_mm"] / 5)
+        self.assertGreater(large["trench_mhz"], small["trench_mhz"] * 20)
+
+    def test_pad_loss_hardly_depends_on_the_mesh(self):
+        for n in (90, 210):
+            self.assertAlmostEqual(wi.pad_loss_v(self.a, 0.97, 14.1, 1.5, 3, n)
+                                   / wi.pad_loss_v(self.a, 0.97, 14.1, 1.5), 1, delta=0.05)
+
+    def test_mixing_eases_shared_wires_only(self):
+        self.assertLess(wi.layer_share(rs.FSDB, 64), wi.layer_share(rs.FSDB, 4))
+        self.assertGreater(wi.layer_share(rs.FSDB, 64, False),
+                           wi.layer_share(rs.FSDB, 4, False))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ more than the average power while it does. This script looks at three things tha
 go wrong: the current per area, the voltage lost in the wires of the slab, and the
 voltage dip before the regulators react. It also tests a remedy: cut every matrix into
 tiles and mix the tiles of g matrices, which follow each other in the model, over one
-region. The region then takes 1/g of the pulse, and the values travel further.
+region. The region then takes 1/g of the pulse, and the values travel further. The current is taken
+as even within a region, which holds for small tiles only: see wiring.py.
 """
 import argparse
 import csv
@@ -160,7 +161,8 @@ def cases(rom):
 def tables(seeds=200):
     factor = grid_factor()
     print(f"Average {average_a_mm2():.2f} A/mm2 at {m.COOLING_W_CM2:g} W/cm2 and {VOLTS} V; "
-          f"{DIP * 1e3:.0f} mV may be lost in the metal and {DIP * 1e3:.0f} mV in a dip")
+          f"{DIP * 1e3:.0f} mV may be lost in the metal and {DIP * 1e3:.0f} mV in a dip.\n"
+          "Current is taken as even within a region: see wiring.py for the size of tiles")
     for r in (rs.FSDB, rs.DSC_ROM):
         n, _ = schedule(r)
         print(f"\n{r.name}: {n} conversations, {MATRICES} matrices of "

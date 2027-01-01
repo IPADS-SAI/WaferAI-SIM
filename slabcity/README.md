@@ -29,6 +29,7 @@ make         # runs the scripts and tests, checks the paper's numbers, builds bu
 | `cache_memory.py` | How much memory a slab needs beside its ROM, which kind, and what it costs |
 | `rom_speed.py` | Whether published ROM arrays are fast enough, and how many conversations a slab then needs |
 | `power_delivery.py` | Whether a slab can be supplied with the current that its ROM takes in pulses; needs scipy |
+| `wiring.py` | Whether the metal has room for the data of mixed matrices, and how small their tiles must be; needs scipy |
 | `test_chip.py` | Tests of `chip.py`, and of the C++ engine where it has been built |
 | `test_slab.py` | Tests against known answers |
 | `check_paper.py` | Fails if a checked number in `slab_city.tex` differs from the model |
@@ -161,9 +162,37 @@ Denser ROM gives less area to cool, so the slab makes fewer tokens in total.
 - **Conversations should be evenly spaced.** At random places, FSDB with 106 mixed typically reaches 0.23 A/mm², and 0.35 in the worst of 200 draws. For DSC-ROM with 29 mixed it is 0.34 and 0.67.
 - **Starting gently helps.** If an array starts up over 5% of its read (84 ns), unmixed FSDB needs 32 MHz with trench capacitors instead of 96.
 - **The size of the pulse is uncertain.** It assumes that all energy of a token is spent in the arrays. By energy per weight it ranges from 1.6 A/mm² (arithmetic alone) to 29 (HC1 scaled to 28 nm). Mixing divides each by the same number.
-- **Assumptions.** 5% of the voltage may be lost in the metal and another 5% in a dip; supply and return share a 3 µm copper layer; pads are a tenth as wide as their distance; regulators are ideal; all matrices are equally large. Attention, the loss in the regulators, and the wiring space that mixing takes are not modeled. The energy to carry values is 11% of the arithmetic alone.
+- **Assumptions.** 5% of the voltage may be lost in the metal and another 5% in a dip; supply and return share a 3 µm copper layer; pads are a tenth as wide as their distance; regulators are ideal; all matrices are equally large. Attention, the loss in the regulators, and the wiring space that mixing takes are not modeled here. The energy to carry values is 11% of the arithmetic alone.
+- **The mixed columns hold only for small tiles.** They take the current as even within a region. Each tile still draws the full pulse, so with tiles as large as a whole FSDB macro, pads must be 1.1 mm apart and regulators reach 26 MHz with trench capacitors, however many matrices are mixed. See [Wiring](#wiring).
 
 Sources: current of today's chips ([arXiv 2309.10141](https://arxiv.org/abs/2309.10141)); 2 A/mm² at more than 80% efficiency ([arXiv 2606.28837](https://arxiv.org/abs/2606.28837)); flat capacitor, 3.5 µF over 200 mm² ([WikiChip](https://fuse.wikichip.org/?p=3144)); trench capacitor, up to 340 nF/mm² (TSMC, IEDM 2019, [abstract](https://katalog.lib.cas.cz/KNAV/EdsRecord/edsair,edsair.doi...........f498cd00ce238d270fb2ab2ae01e14f0)); on-chip regulators with up to 80 MHz bandwidth ([Burton 2014](https://xdevs.com/doc/_Metrology/burton2014.pdf)). Read as abstracts or excerpts.
+
+### Wiring
+
+`make wiring` asks whether the metal layers have room for the data of mixed matrices, and how small the tiles must be.
+
+![Metal used by data, and the distance of supply pads that small tiles allow](wiring.png)
+
+**There is room.** A region is a grid of cells, each with one tile of every matrix in it. Inputs run down the columns and sums along the rows, each tile adding its part. Only one matrix is at work at a time, so all can share the same wires. With 16 or more matrices mixed, these take 1 to 3% of the usable tracks of one metal layer. More mixing makes this easier, because the same wires lie in a larger region. If every matrix had wires of its own, one layer would be full at about 64 matrices. The wires add less than 1% to the energy of a token.
+
+**Tile size is the real limit.** FSDB, 12 A/mm² in a tile:
+
+| Matrices mixed | Tile | Farthest pads | Regulators, trench capacitors | Regulators, flat capacitors | Area of adders and registers |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.97 mm (whole macro) | 1.1 mm | 26 MHz | 500 MHz | 0.5% |
+| 16 | 0.24 mm | 3.7 mm | 3.3 MHz | 64 MHz | 2% |
+| 106 | 0.97 mm (whole macro) | 1.1 mm | 26 MHz | 500 MHz | 0.5% |
+| 106 | 0.24 mm | 9.4 mm | 0.5 MHz | 10 MHz | 2% |
+| 106 | 0.08 mm (one slice) | 9.8 mm | 0.5 MHz | 9 MHz | 6% |
+
+With whole macros, mixing more matrices changes nothing. At a quarter of the width, nearly all of the benefit is there, and smaller tiles mostly add area. DSC-ROM has weaker pulses: with 29 mixed, tiles of 0.58 mm allow pads every 8.9 mm.
+
+- **Cutting a macro may cost density.** An FSDB macro has 144 slices, so a tile of 0.24 mm would hold 9. Peripheral circuits and buffers take 27% of the macro. What they cost when divided is not known.
+- **Time.** Inputs, and again sums, are given 10% of a read. If neither can overlap with the read, FSDB needs 3.8 conversations instead of 3.3, and 16% more cache memory. Crossing a region takes less than 60 ns.
+- **Shape.** Matrices are taken as square. The longest side in a 70B model is about 1.8 times as long, which needs up to 1.8 times the wires.
+- **Assumptions.** Wires at twice the closest pitch (0.18 µm), half of the tracks usable, 1.25 Gb/s for each, 24-bit sums, 10 µm² for the adder and register of each wire at a tile, and as much memory as ROM between the tiles. Repeaters, blocked tracks, and attention are not modeled.
+
+Sources: 90 nm closest pitch ([WikiChip](https://en.wikichip.org/wiki/28_nm)); wire delay, 155 ps/mm ([Hanlon 2012](https://arxiv.org/abs/1210.1158)); macro layout ([FSDB](https://past.date-conference.com/proceedings-archive/2026/DATA/145.pdf)).
 
 ### Python and C++
 

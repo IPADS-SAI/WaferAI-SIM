@@ -20,7 +20,7 @@ APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 .PHONY: all help deps deps-sim paper run estimates latency map defects energy \
         topography check test sim sim-test engine compare \
         compare-engine cache-memory rom-speed \
-        power-delivery clean
+        power-delivery wiring clean
 .DELETE_ON_ERROR:
 
 all: run test check paper
@@ -31,7 +31,7 @@ help:
 	@echo "make paper      build $(B)/slab_city.pdf"
 	@echo "make run        run every script: estimates, latency, map, defects,"
 	@echo "                energy, topography, compare, cache-memory,"
-	@echo "                rom-speed, power-delivery (each is also a target)"
+	@echo "                rom-speed, power-delivery, wiring (each is also a target)"
 	@echo "make test       run the tests"
 	@echo "make check      compare the paper's numbers with the model"
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
@@ -67,7 +67,7 @@ $(B)/slab_city.pdf: slab_city.tex | $(B)
 
 # --- scripts --------------------------------------------------------------------
 run: estimates latency map defects energy topography compare cache-memory rom-speed \
-     power-delivery
+     power-delivery wiring
 
 estimates:
 	$(PYTHON) estimates.py
@@ -157,6 +157,9 @@ rom-speed: | $(B)
 
 power-delivery: | $(B)
 	$(PYTHON) power_delivery.py
+
+wiring: | $(B)
+	$(PYTHON) wiring.py
 
 compare-engine: engine
 	$(PYTHON) simulate.py --engine
