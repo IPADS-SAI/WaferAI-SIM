@@ -40,7 +40,7 @@ The chip is modeled in Python ([chip.py](slabcity/chip.py)). WaferAI-SIM, the C+
 
 ![Time and DRAM energy with weights in DRAM and in ROM](slabcity/simulate.png)
 
-This is a 2.9-billion-weight model on 64 cores, with 1,024-token prompts. With one request and DRAM as fast as that of an H100 GPU, weights in ROM make each generated token 6.4 times faster and need no DRAM traffic. The advantage in time is almost gone at 32 requests: beyond 8, the attention cache no longer fits in SRAM and has to be fetched from DRAM in both designs. **A slab needs enough memory for the attention cache as well as ROM for the weights.** [slabcity/README.md](slabcity/README.md) explains the assumptions.
+This is a 2.9-billion-weight model on 64 cores, with 1,024-token prompts. With one request and DRAM as fast as that of an H100 GPU, weights in ROM make each generated token 6.4 times faster and need no DRAM traffic. The advantage in time is almost gone at 32 requests: beyond 8, the attention cache no longer fits in SRAM and has to be fetched from DRAM in both designs. **A slab needs enough memory for the attention cache as well as ROM for the weights.** With that memory, the same chip serves 16 conversations at 18,000 tokens per second, five times as many as with weights in DRAM. [slabcity/README.md](slabcity/README.md) explains the assumptions.
 
 The rest of this page describes WaferAI-SIM, the simulator by IPADS-SAI that this fork builds on.
 
