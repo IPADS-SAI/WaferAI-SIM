@@ -30,6 +30,10 @@ make         # runs the scripts and tests, checks the paper's numbers, builds bu
 | `rom_speed.py` | Whether published ROM arrays are fast enough, and how many conversations a slab then needs |
 | `power_delivery.py` | Whether a slab can be supplied with the current that its ROM takes in pulses; needs scipy |
 | `wiring.py` | Whether the metal has room for the data of mixed matrices, and how small their tiles must be; needs scipy |
+| `gantry.py` | The gantry that carries the writer, moved by simulated motors |
+| `factory.py` | 3D pictures of the slab, its writer and the factory; needs pytransform3d |
+| `robots/` | Motor and cart models from armulator and robotsim |
+| `test_factory.py` | Tests of the gantry and the 3D scene |
 | `test_chip.py` | Tests of `chip.py`, and of the C++ engine where it has been built |
 | `test_slab.py` | Tests against known answers |
 | `check_paper.py` | Fails if a checked number in `slab_city.tex` differs from the model |
@@ -252,10 +256,32 @@ Some variables in the message code had no starting value and now have one. The o
 
 `make sim` and `make sim-test` build and run the original command-line program.
 
+## Gantry and factory
+
+```bash
+make gantry      # simulates the gantry: build/gantry.png
+make factory     # 3D pictures and a time-lapse, about a minute
+```
+
+![Time-lapse: the gantry writes a district while an arm adds a tile](factory.gif)
+
+`make factory` downloads [pytransform3d](https://github.com/dfki-ric/pytransform3d) from PyPI into `build/venv`, because Ubuntu and Debian have no package of it. It is not part of `make`, which needs no network after `make deps`. The other pictures are [factory.png](factory.png), [writer.png](writer.png), and [layers.png](layers.png).
+
+![Path of the gantry, and the work of its motors](gantry.png)
+
+**How it moves.** Each axis has a DC motor behind an H-bridge (`robots/motor.py`, from armulator). A controller sets the inputs of the bridge 1,000 times per second. The bridge has a motor at each end.
+
+- **The gantry steps and the writer scans.** At one wafer per hour, a field 26 mm wide is written at 0.76 mm/s. The slowest useful drive of these motors gives 26 mm/s. So the gantry stops at each field with its motors braked, and a fine stage inside the writer does the scanning.
+- **Moving takes little time.** The ROM of a 70B model covers 142 cm², or 24 fields. Writing takes 12.1 minutes and moving 1.4. Deposition, etching, and polishing are not included and would take longer.
+- **The stop is coarse.** In the simulation the gantry stops within 15 µm of its goal, about 500 times the size of a 28 nm feature. The fine stage has to find marks on the tile and correct the rest. Friction, vibration, and heat are not modeled, so a real gantry would be worse.
+- **The two ends must watch each other.** If the motors of the bridge differ by 4%, one end gets 67 mm ahead on a long move, which would jam it. If the end that is ahead slows down, the difference stays at 0.5 mm.
+
+**How it is drawn.** pytransform3d holds the chain of frames from the hall to the writer, and from the floor to the hand of the arm. The districts come from `slab_map.py`: 24 models in three versions, and ten databases, on a slab that has grown to 91 tiles (4.0 m²). The cart uses `robots/drive.py`, from robotsim. All sizes are assumptions.
+
 ## Data
 
 `data/cities15000.csv.gz` comes from [GeoNames](https://www.geonames.org) (CC BY 4.0) through the `geonamescache` Python package, version 3.0.2.
 
 ## Code origins
 
-The scripts in this folder are original. The imaging in `topography.py` follows Abbe's method from textbooks. Two related projects suggested what to model, but no code was taken from them: [PALM](https://github.com/fangjh21/PALM), which has no license, and [LithographySimulator](https://github.com/quarterwave0/LithographySimulator), which is LGPL-2.1.
+The scripts in this folder are original, except for the two in `robots/`: `motor.py` from [armulator](https://github.com/crustos/armulator) (MIT) and `drive.py` from [robotsim](https://github.com/crustos/robotsim) (Apache 2.0). Both are unchanged copies, with their licenses beside them. The imaging in `topography.py` follows Abbe's method from textbooks. Two related projects suggested what to model, but no code was taken from them: [PALM](https://github.com/fangjh21/PALM), which has no license, and [LithographySimulator](https://github.com/quarterwave0/LithographySimulator), which is LGPL-2.1.

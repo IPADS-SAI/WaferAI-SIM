@@ -12,7 +12,7 @@ ENGINE ?= /tmp/engine.so
 export ENGINE
 ROOT   := $(abspath ..)
 
-APT_PAPER := python3 python3-numpy python3-matplotlib python3-scipy latexmk lmodern texlive-latex-base \
+APT_PAPER := python3 python3-numpy python3-matplotlib python3-scipy python3-venv latexmk lmodern texlive-latex-base \
              texlive-latex-recommended texlive-latex-extra texlive-pictures \
              texlive-fonts-recommended
 APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
@@ -20,7 +20,7 @@ APT_SIM   := g++ cmake libsystemc-dev libsfml-dev libcairo2-dev libsqlite3-dev
 .PHONY: all help deps deps-sim paper run estimates latency map defects energy \
         topography check test sim sim-test engine compare \
         compare-engine cache-memory rom-speed \
-        power-delivery wiring clean
+        power-delivery wiring gantry factory clean
 .DELETE_ON_ERROR:
 
 all: run test check paper
@@ -31,7 +31,9 @@ help:
 	@echo "make paper      build $(B)/slab_city.pdf"
 	@echo "make run        run every script: estimates, latency, map, defects,"
 	@echo "                energy, topography, compare, cache-memory,"
-	@echo "                rom-speed, power-delivery, wiring (each is also a target)"
+	@echo "                rom-speed, power-delivery, wiring, gantry (each is also a target)"
+	@echo "make factory    draw the slab, its writer and the factory in 3D"
+	@echo "                (downloads pytransform3d from PyPI the first time)"
 	@echo "make test       run the tests"
 	@echo "make check      compare the paper's numbers with the model"
 	@echo "make deps-sim   install packages for the WaferAI-SIM simulator"
@@ -67,7 +69,7 @@ $(B)/slab_city.pdf: slab_city.tex | $(B)
 
 # --- scripts --------------------------------------------------------------------
 run: estimates latency map defects energy topography compare cache-memory rom-speed \
-     power-delivery wiring
+     power-delivery wiring gantry
 
 estimates:
 	$(PYTHON) estimates.py
@@ -160,6 +162,19 @@ power-delivery: | $(B)
 
 wiring: | $(B)
 	$(PYTHON) wiring.py
+
+gantry: | $(B)
+	$(PYTHON) gantry.py
+
+# Ubuntu and Debian have no package of pytransform3d, so it gets its own environment.
+$(B)/venv/ready: | $(B)
+	$(PYTHON) -m venv --system-site-packages $(B)/venv
+	$(B)/venv/bin/python -m pip install --quiet pytransform3d==4.0.0
+	touch $@
+
+factory: $(B)/venv/ready
+	$(B)/venv/bin/python -m unittest test_factory
+	$(B)/venv/bin/python factory.py
 
 compare-engine: engine
 	$(PYTHON) simulate.py --engine
