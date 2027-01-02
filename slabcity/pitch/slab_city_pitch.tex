@@ -1,0 +1,329 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[a4paper, margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=3pt}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{scROM}{RGB}{0,114,178}
+\definecolor{scMem}{RGB}{0,158,115}
+\definecolor{scNew}{RGB}{230,159,0}
+\newcommand{\todo}[1]{\textcolor{red!75!black}{[#1]}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Slab City: Seed Investment Proposal\\[4pt] \large AI models written into silicon without masks}
+\author{Brent Hartshorn}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+
+AI chips spend much of their energy fetching model weights from memory. Building the weights into the chip removes that step, and the approach is now commercially validated: in November 2026 AMD completed its purchase of Taalas, which hardwires models into silicon. The deal was valued at about \$2.9 billion in cash and stock, up to \$1.4 billion of it contingent~\cite{amdq, closed}.
+
+Existing hardwired chips need new photomasks for every model. Slab City aims to write the weights directly, with no masks, onto tiles that are otherwise identical \cite{slabcity}. Each customer could have a chip for its own model, even at low volume.
+
+We have built an open-source simulator of such a chip and used it to look for reasons why the idea would fail. It found several demands on the design, and for each a possible answer (Section~\ref{sec:sim}). The next step is silicon.
+
+\textbf{We propose raising \$10.5 million} to build and measure a mask-free, weight-programmed tile within 24 months. The round ends with a measured energy figure that either supports a 28~nm product or shows that it should not be built.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.93\textwidth]{factory}
+\caption{Long-term concept: a slab of silicon that grows in place, with a writer hanging over it. This round builds single tiles, not this factory. Nothing shown here exists yet.}
+\label{fig:factory}
+\end{figure}
+
+\section{Why Now}
+
+\begin{itemize}
+    \item \textbf{Power limits AI growth.} Data centers used 485~TWh in 2025 and are projected to use 950~TWh in 2030~\cite{iea}. Five large technology companies spent over \$400 billion on capital projects in 2025~\cite{iea}.
+    \item \textbf{Buyers are paying for fast inference.} Besides the Taalas purchase, Nvidia agreed a \$20 billion license and hiring deal with Groq, whose chips also avoid external memory~\cite{fortune, toms}.
+    \item \textbf{Maskless writing has reached production tools.} SkyWater, a US foundry, received a multi-column electron-beam system in 2024 and offers it to customers~\cite{skywater}. We have no agreement with SkyWater, but the tool shows that early writing can be bought as a service.
+\end{itemize}
+
+\section{What We Will Build}
+
+A conventional foundry makes identical tiles containing transistors, arithmetic units, and lower wiring. We then write only the top metal layers, whose connections encode the model (Figure~\ref{fig:idea}). Changing the model means writing a new pattern, not ordering new masks. Figure~\ref{fig:concept} shows the layers of a slab and the writer.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth,
+  bx/.style={draw, rounded corners=2pt, minimum height=1.05cm, text width=2.75cm, align=center},
+  arr/.style={->, thick}]
+  \node[font=\small\bfseries, anchor=west] at (-1.5,3.4) {Hardwired chips today};
+  \node[bx, fill=gray!15] (a) at (0,2.5) {Chip design};
+  \node[bx, fill=scNew!30] (b) at (4.3,2.5) {New masks for\\each model};
+  \node[bx, fill=gray!15] (c) at (8.6,2.5) {Foundry run};
+  \node[bx, fill=scROM!20] (d) at (12.9,2.5) {Chip for one\\model};
+  \draw[arr] (a)--(b); \draw[arr] (b)--(c); \draw[arr] (c)--(d);
+  \draw[gray!50] (-1.5,1.6) -- (14.4,1.6);
+  \node[font=\small\bfseries, anchor=west] at (-1.5,1.2) {Slab City};
+  \node[bx, fill=gray!15] (e) at (0,0.3) {Identical tiles\\made in bulk};
+  \node[bx, fill=scMem!25] (f) at (4.3,0.3) {Map defects,\\route around them};
+  \node[bx, fill=scMem!25] (g) at (8.6,0.3) {Write weights\\without masks};
+  \node[bx, fill=scROM!20] (h) at (12.9,0.3) {Tile for any\\model};
+  \draw[arr] (e)--(f); \draw[arr] (f)--(g); \draw[arr] (g)--(h);
+\end{tikzpicture}
+\caption{Mask-free writing separates the fixed cost of the tile from the content of the model.}
+\label{fig:idea}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\begin{minipage}[b]{0.49\textwidth}\centering\includegraphics[width=\textwidth]{layers}\end{minipage}\hfill
+\begin{minipage}[b]{0.49\textwidth}\centering\includegraphics[width=\textwidth]{writer}\end{minipage}
+\caption{Left: the layers of a slab. Only the top metal differs from model to model. Right: the writer on its gantry, for a later in-place version. In this round, tiles are written in an existing electron-beam tool.}
+\label{fig:concept}
+\end{figure}
+
+\section{What Our Simulator Shows}
+\label{sec:sim}
+
+The simulator models the chip, its power supply, and the machine that would write it. It builds on WaferAI-SIM, an academic chip simulator~\cite{waferai}, and is public~\cite{repo}, so investors can have it checked. All results below are simulations or estimates, and no slab hardware has been tested.
+
+\textbf{Weights in ROM make the same chip faster.} In a simulated 64-core chip running a 2.9-billion-weight model, one request gets each new token 6.4 times sooner than with weights in external memory as fast as that of an H100 GPU (Figure~\ref{fig:simulate}). Without extra memory on the chip, this lead is almost gone at 32 requests. With 80~MB of added memory per core, the chip serves 16 conversations at about 18{,}000 tokens per second in total, five times as many as the same chip with external memory for its weights.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\textwidth]{simulate}
+\caption{Simulated time and memory energy with weights in external memory (DRAM) and in ROM.}
+\label{fig:simulate}
+\end{figure}
+
+\textbf{A 70B model looks feasible at 28~nm.} Using two published ROM designs, we estimate the values in Table~\ref{tab:seventy}. One design was simulated from its layout~\cite{fsdb}; the other is as cited in the same paper. Both are fast enough that cooling, not the ROM, limits how many tokens the slab can make (Figure~\ref{fig:rom}).
+
+\begin{table}[!htbp]
+\centering
+\caption{Estimates for a 70B model at 28 nm, cooled at 10 W/cm$^2$.}
+\label{tab:seventy}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & \textbf{FSDB} & \textbf{DSC-ROM} \\
+\midrule
+Silicon area for the weights & 70 cm$^2$ & 100 cm$^2$ \\
+Memory for all conversations, 8{,}192 tokens each$^*$ & 73 cm$^2$ & 245 cm$^2$ \\
+Conversations needed to keep the slab busy & 3 & 11 \\
+Tokens per second for each conversation & 1{,}600 & 700 \\
+Tokens per second in total & 5{,}400 & 7{,}800 \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+{\footnotesize $^*$ Magnetic memory (STT-MRAM), which wears out within years if it runs hot.}
+\end{table}
+
+These numbers depend most on the energy per weight, which no one has measured for a slab. For FSDB, the plausible range gives 2{,}300 to 40{,}000 tokens per second in total. Replacing that range with a measurement is the purpose of this round.
+
+\textbf{The simulator also found what the design must solve.} Each point below has a possible answer, but none has been tested in hardware. Appendix~\ref{sec:figures} has the charts.
+\begin{itemize}
+    \item \textbf{Conversation memory} can take more area than the weights. Fast ROM keeps it in check, because fewer conversations have to be in progress.
+    \item \textbf{Current comes in pulses}, up to 110 times the average. Cutting the ROM into parts about 0.25~mm wide and mixing them evens this out. The metal has room for the extra wiring.
+    \item \textbf{Exposure is not the slow step.} At one wafer per hour, a rate stated for an earlier maskless writer~\cite{mapper}, exposing the weights of a 70B model takes about 12~minutes per layer. Etching and polishing would take longer.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\textwidth]{rom_speed}
+\caption{Left: how fast published ROM designs use all their weights. Points below a dashed or dotted line are fast enough for layers that run at 16 times, or just at, the average speed. Right: area of the memory for conversations, next to that of the weights.}
+\label{fig:rom}
+\end{figure}
+
+\section{Expected Performance}
+
+No Slab City tile exists yet. Table~\ref{tab:energy} gives the estimates from our technical paper for a 70-billion-parameter model.
+
+\begin{table}[!htbp]
+\centering
+\caption{Energy per generated token, 70B model. Slab figures are estimates.}
+\label{tab:energy}
+\begin{tabular}{@{}lcl@{}}
+\toprule
+\textbf{System} & \textbf{J per token} & \textbf{Basis} \\
+\midrule
+GPUs, one request at a time & 33 & Measured, 16-bit weights~\cite{yang} \\
+GPU, fully batched & 0.32 & Scaled from a measured 32B model~\cite{chung} \\
+Slab City at 65 nm & 0.45--0.71 & Estimate, 4-bit weights \\
+Slab City at 28 nm & 0.21--0.30 & Estimate, 4-bit weights \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At 28~nm, we expect more than 100 times less energy than a GPU serving one request at a time, and only 6--35\% less than a fully batched GPU. Part of the larger gain comes from using smaller weights. We will therefore target work that cannot be batched deeply, such as voice, robotics, and agents that make many short, dependent calls.
+
+\section{Market and Competition}
+
+\begin{table}[H]
+\centering
+\caption{Main alternatives for low-latency inference.}
+\label{tab:comp}
+\begin{tabular}{@{}L{0.21\textwidth}L{0.31\textwidth}L{0.38\textwidth}@{}}
+\toprule
+\textbf{Approach} & \textbf{Strength} & \textbf{Opening for Slab City} \\
+\midrule
+GPUs (Nvidia, AMD) & Run any model; very efficient in large batches & High energy per token when requests cannot be batched \\
+\addlinespace
+On-chip memory (Groq, Cerebras) & Fast, and models can be changed at will & Weights occupy costly on-chip memory \\
+\addlinespace
+Hardwired (Taalas, now AMD) & About 17{,}000 tokens per second per user reported on an 8B model~\cite{heise} & Two new metal masks per model~\cite{pai}, which favors a few popular models \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+AMD has far greater resources and a working chip. Our case rests on serving the many models that never reach the volume to justify their own masks. We expect three sources of revenue, in this order:
+\begin{enumerate}
+    \item \textbf{Custom-model tiles} for companies running a stable, fine-tuned model at low latency.
+    \item \textbf{Tamper-resistant system tiles} that hold operating-system code and archives in ROM. Run directly from ROM, programs cannot be altered by the page-cache flaws disclosed in Linux in 2022 and 2026.
+    \item \textbf{Licensing} of the defect-aware writing process to foundries and chip makers.
+\end{enumerate}
+We have not yet tested demand or pricing. Doing so with prospective customers is part of the first six months. The larger vision, a slab-based data center campus, is outside this round.
+
+\section{Plan and Decision Gates}
+
+Each gate has a result that can be checked by an outside party (Figure~\ref{fig:gates}). Missing a gate prompts a decision to change course or stop.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  g/.style={draw, rounded corners=2pt, text width=3.35cm, minimum height=2.75cm, align=center, fill=scROM!8}]
+  \node[g] (g1) at (0,0) {\textbf{Gate 1: month 6}\\[3pt] ROM-mapped system resists known page-cache flaws\\[3pt] Foundry and writing partners signed};
+  \node[g] (g2) at (4.2,0) {\textbf{Gate 2: month 12}\\[3pt] 300 planted defects all found and bypassed\\[3pt] 65 nm tile design sent to foundry};
+  \node[g] (g3) at (8.4,0) {\textbf{Gate 3: month 18}\\[3pt] Weights written without masks\\[3pt] All weights read back correctly after repair};
+  \node[g, fill=scMem!15] (g4) at (12.6,0) {\textbf{Gate 4: month 24}\\[3pt] Tile runs a small model at 10~pJ per weight or less\\[3pt] Decision on 28 nm};
+  \draw[->, thick] (g1)--(g2); \draw[->, thick] (g2)--(g3); \draw[->, thick] (g3)--(g4);
+\end{tikzpicture}
+\caption{Twenty-four-month plan. Gate 4 measures whole-tile energy, including memory and control.}
+\label{fig:gates}
+\end{figure}
+
+A 25~mm$^2$ tile at 65~nm would hold about 15 million 4-bit weights, enough for a small working model. Our estimate for 65~nm is 6--10~pJ per weight. A GPU serving one request at a time uses about 470~pJ, and a fully batched GPU about 5~pJ. A 65~nm tile is therefore not expected to beat a batched GPU. Its purpose is to replace our estimates with a measurement and show whether 28~nm is worth building. The same tile can also test two findings of the simulator: how large the current pulses are, and whether small, mixed parts smooth them.
+
+Benchtop work supports the gates but does not prove the energy case. A 2~$\mu$m maskless stepper, costing about \$3{,}000 in parts~\cite{gonzalez}, will be used to develop defect mapping and routing.
+
+\section{Use of Funds}
+
+\begin{table}[H]
+\centering
+\caption{Proposed allocation over 24 months.}
+\label{tab:budget}
+\begin{tabular}{@{}L{0.29\textwidth}rL{0.52\textwidth}@{}}
+\toprule
+\textbf{Item} & \textbf{\$M} & \textbf{Purpose} \\
+\midrule
+Team (10--12 people) & 5.2 & Process, chip design, routing software, systems security, test \\
+\addlinespace
+Foundry tiles and writing & 1.8 & Two 65~nm rounds, partial mask set, bought-in electron-beam writing, packaging \\
+\addlinespace
+Laboratory and safety & 1.0 & Fume hoods, chemical handling, vibration-isolated bench \\
+\addlinespace
+Scanning and writer development & 0.8 & 2~$\mu$m steppers, stages, microscopes, defect mapping \\
+\addlinespace
+Emulator and energy measurement & 0.5 & FPGA boards, ROM-mapped Linux image, power instruments \\
+\addlinespace
+Tile-to-tile links & 0.4 & Benchtop conductive-ink printer, test boards \\
+\addlinespace
+Contingency and patents & 0.8 & About 8\% of the round \\
+\midrule
+\textbf{Total} & \textbf{10.5} & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A published shared-wafer price of \$4{,}700 per mm$^2$ at 65~nm~\cite{mpw} puts a 25~mm$^2$ design near \$120{,}000 per round. Most of the foundry line covers what a standard shuttle does not: tiles delivered before their top metal is added, and the writing itself.
+
+\section{Principal Risks}
+
+\begin{center}
+\begin{tabular}{@{}L{0.42\textwidth}L{0.52\textwidth}@{}}
+\toprule
+\textbf{Risk} & \textbf{Response} \\
+\midrule
+A foundry will not supply tiles without top metal. & Seek terms from several foundries before Gate 1. Without a partner, the tile plan stops there. \\
+\addlinespace
+Direct writing is too slow or costly for volume. & Write only the few layers that hold weights. Measure time and cost per tile at Gate 3. \\
+\addlinespace
+Real energy use exceeds our estimate. & Gate 4 measures it before any 28~nm spending. \\
+\addlinespace
+Current pulses are too strong for the power supply. & Cut the ROM into small, mixed parts. Measure the pulses on the 65~nm tile before designing for 28~nm. \\
+\addlinespace
+Memory for conversations takes too much area. & Target short, fast conversations first. Keep the number in progress low. \\
+\addlinespace
+Writing in place needs etching and polishing beside live silicon. & Outside this round. Tiles are finished before assembly until this is proven. \\
+\addlinespace
+Models change faster than tiles repay their cost. & Target stable models. Keep adapters in writable memory. \\
+\addlinespace
+AMD, Nvidia, or others adopt mask-free writing. & File early on defect-aware routing and in-place repair. Offer licenses. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+
+\appendix
+\section{Simulation Figures}
+\label{sec:figures}
+
+All figures come from scripts in the public repository~\cite{repo}, which also lists their sources and assumptions.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{cache_memory}
+\caption{Memory for conversations. Left: simulated 64-core chip. Middle and right: estimated area and energy for a 70B model at 28~nm. ``Burst'' is how much faster a layer runs than the average that cooling allows; faster layers need less memory.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{power_delivery}
+\caption{Power supply, if the mixed parts are small. Left: the largest current in any region falls as more weight matrices are mixed in it. Right: capacitance needed to hold the voltage steady.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{wiring}
+\caption{Left: share of one metal layer that the data of mixed matrices takes. Right: smaller parts (tiles) let the supply connections lie farther apart. Here, ``tile'' means a part of a ROM array, not a silicon tile.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{gantry}
+\caption{Simulated gantry of the long-term concept, writing one 70B model in 24 stops. It stops within about 0.015~mm, so a fine stage in the writer must do the precise work. Friction, vibration, and heat are not modeled.}
+\end{figure}
+
+\begin{thebibliography}{99}
+\small\raggedright
+\bibitem{amdq} Advanced Micro Devices. Form 10-Q for the quarter ended 26 September 2026, Note 5. \url{https://www.sec.gov/Archives/edgar/data/0000002488/000000248826000191/amd-20260926.htm}
+\bibitem{closed} Unite.AI. AMD closes Taalas deal to add model-specific AI inference chips. 17 November 2026. \url{https://www.unite.ai/amd-closes-taalas-deal-to-add-model-specific-ai-inference-chips/}
+
+\bibitem{slabcity} B.~Hartshorn. Slab City: A Topography-Aware, Monolithic Substrate for Weight-Stationary AI and Immutable Data
+\url{https://doi.org/10.21203/rs.3.rs-12243725/v1}
+
+\bibitem{iea} International Energy Agency. \textit{Key Questions on Energy and AI}. 2026. \url{https://www.iea.org/reports/key-questions-on-energy-and-ai/executive-summary}
+\bibitem{fortune} Fortune. After Nvidia's Groq deal, meet the other AI chip startups that may be in play. 5 January 2026. \url{https://fortune.com/2026/01/05/nvidia-groq-deal-ai-chip-startups-in-play/}
+\bibitem{toms} Tom's Hardware. Nvidia's \$20 billion Groq IP deal bolsters AI market domination. \url{https://www.tomshardware.com/tech-industry/semiconductors/nvidia-confirms-20-billion-groq-deal-to-bolster-ai-inference-dominance}
+\bibitem{skywater} SkyWater Technology. Enhanced capabilities with Multibeam's multicolumn e-beam lithography system. 25 July 2024. \url{https://www.skywatertechnology.com/multibeam-e-beam-lithography-system/}
+\bibitem{waferai} T.~Zhu, D.~Feng, E.~Feng, and Y.~Xia. From principles to practice: a systematic study of LLM serving on multi-core NPUs. \href{https://arxiv.org/abs/2510.05632}{arXiv:2510.05632}, 2025.
+\bibitem{repo} Slab City simulator. \url{https://github.com/brentharts/WaferAI-SIM/tree/main/slabcity}
+\bibitem{fsdb} T.~Yu, T.~Yi, H.~Yang, and X.~Li. FSDB: a folded-store dynamic-broaden hybrid compute-in-ROM/SRAM architecture for deploying large-scale DNNs on-chip. \textit{DATE}, 2026. \url{https://past.date-conference.com/proceedings-archive/2026/DATA/145.pdf}
+\bibitem{mapper} M.~Wieland, J.~Pradelles, S.~Landis, L.~Pain, G.~Rademaker, I.~Servin, G.~De~Boer, P.~Brandt, R.~J.~A. Jager, and S.~W.~H.~K. Steenbrink. Performance validation of Mapper's FLX-1200. In \textit{Proc.\ SPIE 10958}, 109580I, 2019. \href{https://doi.org/10.1117/12.2514920}{doi:10.1117/12.2514920}
+\bibitem{yang} Z.~Yang and W.~Armour. Measuring the inference energy efficiency of open-weight LLMs. \href{https://arxiv.org/abs/2610.14389}{arXiv:2610.14389}, 2026.
+\bibitem{chung} J.-W. Chung et~al. Where do the joules go? \href{https://arxiv.org/abs/2601.22076}{arXiv:2601.22076}, 2026.
+\bibitem{heise} heise online. Taalas announces HC1 chip. 2026. \url{https://heise.de/-11185112}
+\bibitem{pai} M.~Pai. Ankhdjet: an open-source compiler for mask-programmed ternary compute-in-ROM. \href{https://arxiv.org/abs/2608.26206}{arXiv:2608.26206}, 2026.
+\bibitem{gonzalez} B.~J. Gonzalez et~al. A low-cost, open-source maskless photolithography stepper. \href{https://arxiv.org/abs/2510.15082}{arXiv:2510.15082}, 2025.
+\bibitem{mpw} Dataintelo. Multi project wafer service market, citing the Muse Semiconductor TSMC price list. 2026. \url{https://dataintelo.com/report/multi-project-wafer-service-market}
+\end{thebibliography}
+\end{document}
