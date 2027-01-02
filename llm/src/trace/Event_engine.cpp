@@ -1,4 +1,5 @@
 #include "trace/Event_engine.h"
+#include "defs/spec.h"
 
 Event_engine::Event_engine(const sc_module_name &name, int trace_window)
     : sc_module(name), trace_window(trace_window) {
@@ -42,6 +43,8 @@ void Event_engine::add_event(string _module_name, string _thread_name,
                              string _type, Trace_event_util _util,
                              sc_time relative_time, unsigned flow_id,
                              string bp) {
+    if (!SPEC_WRITE_FILES)
+        return;
     Trace_event e_temp(_module_name, _thread_name, _type, _util, relative_time,
                        flow_id, bp);
     Trace_event_queue_clock_engine.trace_event_queue.push(e_temp);

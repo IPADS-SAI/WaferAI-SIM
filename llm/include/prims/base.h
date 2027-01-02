@@ -18,7 +18,7 @@ public:
     int prim_type;
     string name;
 
-    int sram_addr;
+    int sram_addr = 0;
     DATATYPE datatype = INT8;
 
     virtual int taskCoreDefault(TaskCoreContext &context) = 0;
@@ -80,6 +80,9 @@ public:
     bool skip_input = false;
     bool skip_output = false;
 
+    // 解码阶段的数据大小是否已经缩小为一个token
+    bool sized_for_one_token = false;
+
     // 数据块信息
     unordered_map<string, int>
         data_chunk_addr; // 可以推算，在initializeDefault()中
@@ -109,6 +112,8 @@ public:
                              uint64_t label_global_addr, int data_size_label,
                              string label_name, bool use_pf = false,
                              int mac_size = 128);
+    // 权重位于ROM时，记录读取量并等待ROM带宽；返回false表示权重不在ROM中
+    bool readConstantFromRom(uint64_t &dram_time, int data_size_label);
     void prefReadData(TaskCoreContext &context, uint64_t &dram_time,
                       int data_size_label, string label_name);
 

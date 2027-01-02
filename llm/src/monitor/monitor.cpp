@@ -121,8 +121,8 @@ void Monitor::init() {
     }
 
     cacheSystem = new L1L2CacheSystem("l1l2-cache_system", GRID_SIZE, l1caches,
-                                      processors, GPU_DRAM_CONFIG_FILE,
-                                      "../DRAMSys/configs");
+                                      processors, FromRoot(GPU_DRAM_CONFIG_FILE),
+                                      FromRoot("../DRAMSys/configs"));
 
     if (SYSTEM_MODE == SIM_GPU) {
         gpu_pos_locator = new GpuPosLocator();

@@ -10,6 +10,7 @@
 #include "prims/comp_prims.h"
 #include "utils/memory_utils.h"
 #include "utils/print_utils.h"
+#include "utils/slab_utils.h"
 #include "utils/system_utils.h"
 
 REGISTER_PRIM(Matmul_f);
@@ -91,6 +92,7 @@ void Matmul_f::taskCore(TaskCoreContext &context, string prim_name,
     exu_ops = performance_comp * 2;
     sfu_ops = 0;
     vec_ops = (uint64_t)p["B"] * p["OC"] * p["T"] * p["C"] * 2;
+    g_slab_stats.matmul_macs += (uint64_t)p["B"] * p["T"] * p["C"] * p["OC"];
 
     // 比较使用vector core是否更快
     VectorConfig *vec = GetCoreHWConfig(context.cid)->vec;

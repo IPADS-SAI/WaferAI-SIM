@@ -8,6 +8,8 @@ int Set_batch::taskCoreDefault(TaskCoreContext &context) {
     prim_context->auto_pd_ = auto_pd;
 
     prim_context->batch_info_.clear();
+    if (auto_pd && batch_info.size())
+        prim_context->prompt_tokens_ = batch_info[0].token_num;
     for (auto stage : batch_info) {
         if (auto_pd && prim_context->loop_cnt > auto_pd) {
             LOG_DEBUG(PRIM) << name << " of Core " << prim_context->cid

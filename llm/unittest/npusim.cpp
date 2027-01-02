@@ -6,6 +6,7 @@
 #include "trace/Event_engine.h"
 #include "utils/print_utils.h"
 #include "utils/simple_flags.h"
+#include "utils/slab_utils.h"
 #include "utils/system_utils.h"
 #include <ctime>
 #include <filesystem>
@@ -34,6 +35,12 @@ Define_string_opt("--mapping-config", g_flag_mapping_config,
                   "../llm/test/mapping_config/default_mapping.txt",
                   "mapping config file");
 
+Define_string_opt("--stats-file", g_flag_stats_file, "",
+                  "write traffic counters and simulated time here as JSON");
+
+Define_int64_opt("--seed", g_flag_seed, 0,
+                 "random seed, to repeat a run exactly (0: use the clock)");
+
 Define_int64_opt("--trace-window", g_flag_trace_window, 2, "Trace window size");
 
 int sc_main(int argc, char *argv[]) {
@@ -60,6 +67,9 @@ int sc_main(int argc, char *argv[]) {
         return 0;
     }
 
+    if (g_flag_seed != 0)
+        srand((unsigned)g_flag_seed);
+
     // 清理所有上一次运行后产生的log文件
     DeleteCoreLogFiles();
     DeleteMemoryLogFiles();
@@ -80,6 +90,9 @@ int sc_main(int argc, char *argv[]) {
     sc_clock clk("clk", CYCLE, SC_NS);
 
     sc_start();
+
+    if (!g_flag_stats_file.empty())
+        WriteSlabStats(g_flag_stats_file);
 
     // destroy_dram_areas();
     // destroy_cache_structures();
